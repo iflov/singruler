@@ -1,0 +1,112 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: app
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      APP_NAME: ${APP_NAME:-barebones}
+      APP_PORT: 3000
+      APP_SWAGGER_PATH: ${APP_SWAGGER_PATH:-docs}
+      APP_SWAGGER_TITLE: ${APP_SWAGGER_TITLE:-Barebones API}
+      APP_SWAGGER_DESCRIPTION: ${APP_SWAGGER_DESCRIPTION:-Reusable NestJS product scaffold}
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      LOG_LOKI_ENABLED: ${LOG_LOKI_ENABLED:-true}
+      LOG_STDOUT_ENABLED: ${LOG_STDOUT_ENABLED:-true}
+      LOKI_HOST: ${DOCKER_LOKI_HOST:-http://loki:3100}
+      THROTTLE_TTL: ${THROTTLE_TTL:-60000}
+      THROTTLE_LIMIT: ${THROTTLE_LIMIT:-100}
+      HEALTH_MEMORY_HEAP_THRESHOLD: ${HEALTH_MEMORY_HEAP_THRESHOLD:-536870912}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      REDIS_HOST: ${DOCKER_REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_KEY_PREFIX: '${REDIS_KEY_PREFIX:-app:}'
+      CACHE_TTL: ${CACHE_TTL:-60000}
+      BULLMQ_ENABLED: ${BULLMQ_ENABLED:-true}
+      BULLMQ_PREFIX: ${BULLMQ_PREFIX:-app}
+      PROMETHEUS_ENABLED: ${PROMETHEUS_ENABLED:-true}
+      DB_TYPE: ${DB_TYPE:-mariadb}
+      DB_HOST: ${DOCKER_DB_HOST:-mariadb}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_USERNAME: ${DB_USERNAME:-app}
+      DB_PASSWORD: ${DB_PASSWORD:-app}
+      DB_DATABASE: ${DB_DATABASE:-app}
+      DB_LOGGING: ${DB_LOGGING:-false}
+    ports:
+      - '${APP_HOST_PORT:-3000}:3000'
+
+  mariadb:
+    image: mariadb:11.8.6
+    container_name: mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_DATABASE:-app}
+      MARIADB_USER: ${DB_USERNAME:-app}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-app}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-root}
+    ports:
+      - '${MARIADB_HOST_PORT:-3306}:3306'
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: redis
+    restart: unless-stopped
+    ports:
+      - '${REDIS_HOST_PORT:-6379}:6379'
+    command: ['redis-server', '--save', '60', '1', '--loglevel', 'warning']
+
+  loki:
+    image: grafana/loki:3.4.6
+    container_name: loki
+    restart: unless-stopped
+    ports:
+      - '${LOKI_HOST_PORT:-3100}:3100'
+    command: ['-config.file=/etc/loki/local-config.yaml']
+
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    container_name: prometheus
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - '${PROMETHEUS_HOST_PORT:-9090}:9090'
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.6
+    container_name: grafana
+    restart: unless-stopped
+    depends_on:
+      - loki
+      - prometheus
+    ports:
+      - '${GRAFANA_HOST_PORT:-3001}:3000'
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./ops/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./ops/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+
+volumes:
+  mariadb-data:
+  grafana-data:

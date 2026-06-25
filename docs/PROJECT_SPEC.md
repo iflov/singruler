@@ -1,0 +1,89 @@
+# PROJECT_SPEC — vocal-log
+
+> 도메인·기능·데이터 모델·파이프라인 스펙. 기술 결정의 근거는 [ADR](./adr/README.md), 전체 구조는 [ARCHITECTURE](./ARCHITECTURE.md).
+
+## 0. 한 줄 요약
+
+코인노래방 녹음을 업로드하면 객관 지표를 시계열로 분석하고, 발성 KB(RAG) 근거로 세션별 피드백을 생성하는 **멀티유저 공개 서비스**. GKE 위에서 운영.
+
+## 1. 제품 결정
+
+### 1-1. "원곡 대비 채점"을 하지 않는 이유
+원곡의 ground-truth 멜로디 확보가 (저작권·데이터 접근·보컬 분리) 막힌다. → **레퍼런스 없는 자기 시계열 분석**으로 전환. 측정 일관성만 있으면 추세는 잡힌다.
+
+### 1-2. 두 레이어 (차별점)
+**오디오 = "무슨 일이 일어났는가"(지표)** → **RAG = "그래서 뭘 해야 하는가"(근거 해석)**. 객관 지표 + 주관 저널 융합이 유니크 포인트.
+
+### 1-3. 멀티유저 공개 서비스
+실 URL 배포. 사용자별 데이터 격리(인증), 오디오 수명주기 관리, rate limit, 관측성, 운영 자동화가 모두 실제로 필요 → 인프라 선택이 과설계가 아니라 정당화됨.
+
+## 2. 아키텍처 (요약)
+
+`Next 정적 SPA(GCS)` → `NestJS API(GKE)` → `Redis Streams` → `Python 워커(Spot)` → `Postgres+pgvector` → `RAG 워커(OpenAI 임베딩 + Gemini 생성)`. 오디오는 GCS(Signed URL). 관측성 Prometheus/Grafana/Loki. 상세는 ARCHITECTURE.md.
+
+## 3. 오디오 지표 (세션 단위 집계, 시계열)
+
+CREP… 대신 **pYIN**으로 f0 추출(ADR-004), confidence 필터.
+
+| 지표 | 정의 |
+|---|---|
+| pitch_stability_cents | 지속음 피치 표준편차(cents), 낮을수록 안정 |
+| vibrato_rate_hz / extent_cents | 비브라토 주기 / 진폭 |
+| f0_min_hz / f0_max_hz | 음역(robust min/max) |
+| voiced_ratio | 발성 프레임 비율 |
+| dynamic_range_db | 다이내믹스 폭 |
+| longest_sustain_s | 최장 지속 발성 |
+| duration_s | 세션 길이 |
+
+지표 → 임계값 규칙 → `weakness_flags`(예: `unstable_sustain`, `high_range_regression`) → RAG 검색 쿼리 입력.
+
+## 4. RAG (ADR-008)
+
+- KB 소스: **보컬 기법 노트**(피드백 근거) + **세션 저널**(주관, 객관 지표와 융합). Obsidian 마크다운으로 작성.
+- 파이프라인: KB 청킹 → OpenAI 임베딩 → pgvector. 피드백 시 weakness_flags → 검색(벡터 + pg_trgm 하이브리드) → Gemini 생성(citation 필수).
+- **RAG vs SQL 분리**: "어떻게 연습?"=RAG / "가장 안정적 세션은?"=SQL. 라우팅으로 분기.
+- 할루시네이션 가드: 유사도 임계값 미만이면 LLM 스킵 + "근거 없음".
+
+## 5. 데이터 모델 (PostgreSQL + pgvector)
+
+```sql
+-- 사용자/인증 (ADR-007)
+users(id, email, password_hash NULLABLE, created_at)
+oauth_identities(user_id FK, provider, provider_user_id)
+token_families(id, user_id FK, created_at, revoked_at, revoke_reason)
+auth_events(id, user_id FK, type, ip, user_agent, family_id, created_at)
+
+-- 세션/지표
+sessions(id, user_id FK, recorded_at, source_object_key, duration_s, status, created_at)
+session_metrics(session_id FK, pitch_stability_cents, vibrato_rate_hz, vibrato_extent_cents,
+                f0_min_hz, f0_max_hz, voiced_ratio, dynamic_range_db, longest_sustain_s, raw jsonb)
+weakness_flags(id, session_id FK, tag, severity, evidence jsonb)
+
+-- RAG
+kb_documents(id, source_path, title, type, updated_at)   -- technique | journal
+kb_chunks(id, doc_id FK, chunk_index, content, embedding vector(N))
+feedback(id, session_id FK, body, model, created_at)
+feedback_citations(feedback_id FK, chunk_id FK)
+```
+
+> 토큰/세션은 `redis-session`, 잡 큐는 `redis-queue`(ADR-005). 영속 감사만 Postgres.
+
+## 6. API (NestJS) — 응답 `{ code, message, data }`
+
+| Method | Path | 설명 |
+|---|---|---|
+| POST | /auth/register, /auth/login, /auth/refresh, /auth/oauth/google | 인증 (ADR-007) |
+| POST | /sessions/upload-url | 업로드용 Signed URL 발급 (ADR-006) |
+| POST | /sessions | 업로드 완료 알림 → 세션 생성 + 잡 적재 |
+| GET | /sessions, /sessions/:id, /sessions/:id/metrics | 조회(소유자 검증) |
+| GET | /trends?metric= | 지표 시계열 |
+| GET | /sessions/:id/feedback / POST 재생성 | RAG 피드백 |
+| POST | /kb/reindex | KB 재임베딩 |
+| POST | /ask | 자연어 질의(RAG+SQL 라우팅) |
+
+## 7. MVP 범위
+
+**포함**: 인증 → 업로드(Signed URL) → 지표 → 추세 차트 → 약점 → RAG 피드백 → 배포(GKE). 관측성·CI/CD·IaC 기본.
+**제외(나중)**: S3 다중화, 비브라토 정밀, 트레이싱, ArgoCD(2차), Spot 풀(2차), 자연어 Q&A 고도화.
+
+> 일관 원칙: "오디오 분석 + RAG가 따로 노는 두 데모"처럼 보이지 않게, **지표→약점→근거 피드백** 한 줄 서사를 항상 우선.
