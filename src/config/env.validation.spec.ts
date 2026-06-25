@@ -1,9 +1,13 @@
 import { validationSchema } from './env.validation';
 
+const requiredValues = {
+  JWT_ACCESS_SECRET: 'test-jwt-access-secret-with-at-least-32-chars',
+};
+
 describe('validationSchema', () => {
   describe('defaults', () => {
-    it('fills all defaults', () => {
-      const { value, error } = validationSchema.validate({});
+    it('fills all defaults when required secrets are provided', () => {
+      const { value, error } = validationSchema.validate(requiredValues);
 
       expect(error).toBeUndefined();
       expect(value.NODE_ENV).toBe('development');
@@ -29,27 +33,46 @@ describe('validationSchema', () => {
       expect(value.REDIS_PASSWORD).toBe('');
       expect(value.REDIS_DB).toBe(0);
       expect(value.REDIS_KEY_PREFIX).toBe('app:');
+      expect(value.SESSION_REDIS_ENABLED).toBe(true);
+      expect(value.SESSION_REDIS_HOST).toBe('localhost');
+      expect(value.DOCKER_SESSION_REDIS_HOST).toBe('redis-session');
+      expect(value.SESSION_REDIS_PORT).toBe(6379);
+      expect(value.SESSION_REDIS_HOST_PORT).toBe(6380);
+      expect(value.SESSION_REDIS_PASSWORD).toBe('');
+      expect(value.SESSION_REDIS_KEY_PREFIX).toBe('sess:');
       expect(value.CACHE_TTL).toBe(60_000);
       expect(value.BULLMQ_ENABLED).toBe(true);
       expect(value.BULLMQ_PREFIX).toBe('app');
       expect(value.PROMETHEUS_ENABLED).toBe(true);
       expect(value.PROMETHEUS_HOST_PORT).toBe(9090);
-      expect(value.DB_TYPE).toBe('mariadb');
+      expect(value.DB_TYPE).toBe('postgres');
       expect(value.DB_HOST).toBe('localhost');
-      expect(value.DOCKER_DB_HOST).toBe('mariadb');
-      expect(value.DB_PORT).toBe(3306);
-      expect(value.MARIADB_HOST_PORT).toBe(3306);
+      expect(value.DOCKER_DB_HOST).toBe('postgres');
+      expect(value.DB_PORT).toBe(5432);
+      expect(value.POSTGRES_HOST_PORT).toBe(5432);
       expect(value.DB_USERNAME).toBe('app');
       expect(value.DB_PASSWORD).toBe('app');
       expect(value.DB_DATABASE).toBe('app');
       expect(value.DB_LOGGING).toBe(false);
+      expect(value.JWT_ACCESS_SECRET).toBe(requiredValues.JWT_ACCESS_SECRET);
+      expect(value.JWT_ACCESS_TTL).toBe('900s');
+      expect(value.JWT_REFRESH_TTL_DAYS).toBe(14);
+      expect(value.REFRESH_COOKIE_NAME).toBe('rt');
       expect(value.GRAFANA_HOST_PORT).toBe(3001);
+    });
+
+    it('requires JWT_ACCESS_SECRET', () => {
+      const { error } = validationSchema.validate({});
+
+      expect(error).toBeDefined();
+      expect(error!.details[0].message).toContain('"JWT_ACCESS_SECRET" is required');
     });
   });
 
   describe('valid inputs', () => {
     it('accepts fully customized values', () => {
       const input = {
+        ...requiredValues,
         NODE_ENV: 'production',
         APP_NAME: 'my-app',
         APP_PORT: 8080,
@@ -67,12 +90,19 @@ describe('validationSchema', () => {
         HEALTH_MEMORY_HEAP_THRESHOLD: 1_073_741_824,
         REDIS_ENABLED: false,
         REDIS_HOST: 'redis.example.com',
-        DOCKER_REDIS_HOST: 'my-redis',
+        DOCKER_REDIS_HOST: 'redis-queue',
         REDIS_PORT: 6380,
         REDIS_HOST_PORT: 6380,
         REDIS_PASSWORD: 'secret',
         REDIS_DB: 2,
-        REDIS_KEY_PREFIX: 'myapp:',
+        REDIS_KEY_PREFIX: 'queue:',
+        SESSION_REDIS_ENABLED: false,
+        SESSION_REDIS_HOST: 'session.example.com',
+        DOCKER_SESSION_REDIS_HOST: 'redis-session-prod',
+        SESSION_REDIS_PORT: 6381,
+        SESSION_REDIS_HOST_PORT: 6382,
+        SESSION_REDIS_PASSWORD: 'session-secret',
+        SESSION_REDIS_KEY_PREFIX: 'auth:',
         CACHE_TTL: 30_000,
         BULLMQ_ENABLED: false,
         BULLMQ_PREFIX: 'myapp',
@@ -80,14 +110,16 @@ describe('validationSchema', () => {
         PROMETHEUS_HOST_PORT: 9091,
         DB_TYPE: 'sqljs',
         DB_HOST: 'db.example.com',
-        DOCKER_DB_HOST: 'my-mariadb',
-        DB_PORT: 3307,
-        MARIADB_HOST_PORT: 3307,
-        DB_USERNAME: 'root',
+        DOCKER_DB_HOST: 'postgres-prod',
+        DB_PORT: 5433,
+        POSTGRES_HOST_PORT: 5434,
+        DB_USERNAME: 'app_prod',
         DB_PASSWORD: 'rootpass',
-        MARIADB_ROOT_PASSWORD: 'rootpass',
         DB_DATABASE: 'mydb',
         DB_LOGGING: true,
+        JWT_ACCESS_TTL: '600s',
+        JWT_REFRESH_TTL_DAYS: 30,
+        REFRESH_COOKIE_NAME: 'refresh_token',
         GRAFANA_HOST_PORT: 3002,
         GRAFANA_ADMIN_USER: 'admin',
         GRAFANA_ADMIN_PASSWORD: 'grafana-secret',
@@ -100,6 +132,8 @@ describe('validationSchema', () => {
       expect(value.APP_PORT).toBe(8080);
       expect(value.DB_TYPE).toBe('sqljs');
       expect(value.REDIS_DB).toBe(2);
+      expect(value.SESSION_REDIS_KEY_PREFIX).toBe('auth:');
+      expect(value.JWT_REFRESH_TTL_DAYS).toBe(30);
     });
   });
 
@@ -123,15 +157,21 @@ describe('validationSchema', () => {
       ['REDIS_HOST', '!!!invalid', '"REDIS_HOST" must be a valid hostname'],
       ['REDIS_PORT', 70000, '"REDIS_PORT" must be a valid port'],
       ['REDIS_DB', -1, '"REDIS_DB" must be greater than or equal to 0'],
+      ['SESSION_REDIS_HOST', '!!!invalid', '"SESSION_REDIS_HOST" must be a valid hostname'],
+      ['SESSION_REDIS_PORT', 70000, '"SESSION_REDIS_PORT" must be a valid port'],
+      ['SESSION_REDIS_HOST_PORT', 70000, '"SESSION_REDIS_HOST_PORT" must be a valid port'],
       ['CACHE_TTL', 0, '"CACHE_TTL" must be a positive number'],
-      ['DB_TYPE', 'postgres', '"DB_TYPE" must be one of'],
+      ['DB_TYPE', 'mariadb', '"DB_TYPE" must be one of'],
       ['DB_HOST', '!!!invalid', '"DB_HOST" must be a valid hostname'],
       ['DOCKER_DB_HOST', '!!!invalid', '"DOCKER_DB_HOST" must be a valid hostname'],
       ['DB_PORT', 99999, '"DB_PORT" must be a valid port'],
-      ['MARIADB_HOST_PORT', 99999, '"MARIADB_HOST_PORT" must be a valid port'],
+      ['POSTGRES_HOST_PORT', 99999, '"POSTGRES_HOST_PORT" must be a valid port'],
+      ['JWT_ACCESS_SECRET', 'short', '"JWT_ACCESS_SECRET" length must be at least'],
+      ['JWT_REFRESH_TTL_DAYS', 0, '"JWT_REFRESH_TTL_DAYS" must be a positive number'],
       ['GRAFANA_HOST_PORT', 99999, '"GRAFANA_HOST_PORT" must be a valid port'],
     ])('rejects %s = %s', (key, input, expectedMessage) => {
       const payload = {
+        ...requiredValues,
         [key]: input,
       };
       const { error } = validationSchema.validate(payload);
@@ -149,6 +189,8 @@ describe('validationSchema', () => {
       ['LOG_STDOUT_ENABLED', 'false', false],
       ['REDIS_ENABLED', 'true', true],
       ['REDIS_ENABLED', 'false', false],
+      ['SESSION_REDIS_ENABLED', 'true', true],
+      ['SESSION_REDIS_ENABLED', 'false', false],
       ['BULLMQ_ENABLED', 'true', true],
       ['BULLMQ_ENABLED', 'false', false],
       ['PROMETHEUS_ENABLED', 'true', true],
@@ -157,6 +199,7 @@ describe('validationSchema', () => {
       ['DB_LOGGING', 'false', false],
     ])('coerces %s = "%s" to %s', (key, input, expected) => {
       const { value, error } = validationSchema.validate({
+        ...requiredValues,
         [key]: input,
       });
 

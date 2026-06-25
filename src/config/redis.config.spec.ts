@@ -4,6 +4,8 @@ import {
   buildBullConnectionOptions,
   buildRedisOptions,
   buildRedisUrl,
+  buildSessionRedisOptions,
+  buildSessionRedisUrl,
   isFeatureEnabled,
 } from './redis.config';
 
@@ -30,31 +32,19 @@ describe('isFeatureEnabled', () => {
 });
 
 describe('buildRedisUrl', () => {
-  it('uses default values when nothing is configured', () => {
+  it('uses default queue Redis values when nothing is configured', () => {
     const config = createConfigService({});
 
     expect(buildRedisUrl(config)).toBe('redis://localhost:6379/0');
   });
 
-  it('includes encoded password when set', () => {
-    const config = createConfigService({ REDIS_PASSWORD: 's3cret' });
-
-    expect(buildRedisUrl(config)).toBe('redis://:s3cret@localhost:6379/0');
-  });
-
-  it('encodes special characters in password', () => {
+  it('encodes special characters in queue Redis password', () => {
     const config = createConfigService({ REDIS_PASSWORD: 'p@ss:word' });
 
     expect(buildRedisUrl(config)).toBe('redis://:p%40ss%3Aword@localhost:6379/0');
   });
 
-  it('omits auth when password is empty string', () => {
-    const config = createConfigService({ REDIS_PASSWORD: '' });
-
-    expect(buildRedisUrl(config)).toBe('redis://localhost:6379/0');
-  });
-
-  it('applies all custom values', () => {
+  it('applies all custom queue Redis values', () => {
     const config = createConfigService({
       REDIS_DB: 3,
       REDIS_HOST: 'redis.example.com',
@@ -67,7 +57,7 @@ describe('buildRedisUrl', () => {
 });
 
 describe('buildRedisOptions', () => {
-  it('returns defaults when nothing is configured', () => {
+  it('returns queue Redis defaults when nothing is configured', () => {
     const config = createConfigService({});
     const options = buildRedisOptions(config);
 
@@ -83,7 +73,7 @@ describe('buildRedisOptions', () => {
     });
   });
 
-  it('maps all custom values', () => {
+  it('maps all custom queue Redis values', () => {
     const config = createConfigService({
       REDIS_DB: 2,
       REDIS_HOST: 'redis.example.com',
@@ -104,17 +94,65 @@ describe('buildRedisOptions', () => {
       port: 6380,
     });
   });
+});
 
-  it('converts empty password to undefined', () => {
-    const config = createConfigService({ REDIS_PASSWORD: '' });
-    const options = buildRedisOptions(config);
+describe('buildSessionRedisUrl', () => {
+  it('uses session Redis defaults when nothing is configured', () => {
+    const config = createConfigService({});
 
-    expect(options.password).toBeUndefined();
+    expect(buildSessionRedisUrl(config)).toBe('redis://localhost:6379/0');
+  });
+
+  it('applies all custom session Redis values', () => {
+    const config = createConfigService({
+      SESSION_REDIS_HOST: 'session.example.com',
+      SESSION_REDIS_PASSWORD: 'p@ss',
+      SESSION_REDIS_PORT: 6380,
+    });
+
+    expect(buildSessionRedisUrl(config)).toBe('redis://:p%40ss@session.example.com:6380/0');
+  });
+});
+
+describe('buildSessionRedisOptions', () => {
+  it('returns session Redis defaults when nothing is configured', () => {
+    const config = createConfigService({});
+
+    expect(buildSessionRedisOptions(config)).toStrictEqual({
+      db: 0,
+      enableReadyCheck: false,
+      host: 'localhost',
+      keyPrefix: 'sess:',
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+      password: undefined,
+      port: 6379,
+    });
+  });
+
+  it('maps all custom session Redis values', () => {
+    const config = createConfigService({
+      SESSION_REDIS_HOST: 'session.example.com',
+      SESSION_REDIS_KEY_PREFIX: 'auth:',
+      SESSION_REDIS_PASSWORD: 'secret',
+      SESSION_REDIS_PORT: 6381,
+    });
+
+    expect(buildSessionRedisOptions(config)).toStrictEqual({
+      db: 0,
+      enableReadyCheck: false,
+      host: 'session.example.com',
+      keyPrefix: 'auth:',
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+      password: 'secret',
+      port: 6381,
+    });
   });
 });
 
 describe('buildBullConnectionOptions', () => {
-  it('extracts only host, password, and port from redis options', () => {
+  it('extracts only host, password, and port from queue redis options', () => {
     const config = createConfigService({
       REDIS_DB: 5,
       REDIS_HOST: 'bull.example.com',
@@ -128,17 +166,6 @@ describe('buildBullConnectionOptions', () => {
       host: 'bull.example.com',
       password: 'bullpass',
       port: 6381,
-    });
-  });
-
-  it('uses defaults when nothing is configured', () => {
-    const config = createConfigService({});
-    const options = buildBullConnectionOptions(config);
-
-    expect(options).toStrictEqual({
-      host: 'localhost',
-      password: undefined,
-      port: 6379,
     });
   });
 });

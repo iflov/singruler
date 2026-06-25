@@ -2,10 +2,10 @@ import type { ConfigService } from '@nestjs/config';
 import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import type { DataSourceOptions } from 'typeorm';
 
-type SupportedDbType = 'mariadb' | 'sqljs';
+type SupportedDbType = 'postgres' | 'sqljs';
 
 export function buildTypeOrmOptions(configService: ConfigService): TypeOrmModuleOptions {
-  const dbType = (configService.get<string>('DB_TYPE') ?? 'mariadb') as SupportedDbType;
+  const dbType = (configService.get<string>('DB_TYPE') ?? 'postgres') as SupportedDbType;
   const logging = configService.get<boolean>('DB_LOGGING') ?? false;
 
   if (dbType === 'sqljs') {
@@ -26,17 +26,18 @@ export function buildTypeOrmOptions(configService: ConfigService): TypeOrmModule
     logging,
     migrations: ['src/database/migrations/*{.ts,.js}'],
     password: configService.get<string>('DB_PASSWORD') ?? 'app',
-    port: configService.get<number>('DB_PORT') ?? 3306,
+    port: configService.get<number>('DB_PORT') ?? 5432,
     retryAttempts: 3,
     retryDelay: 1_000,
     synchronize: false,
-    type: 'mariadb',
+    type: 'postgres',
     username: configService.get<string>('DB_USERNAME') ?? 'app',
+    uuidExtension: 'pgcrypto',
   };
 }
 
 export function buildDataSourceOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOptions {
-  const dbType = (env.DB_TYPE ?? 'mariadb') as SupportedDbType;
+  const dbType = (env.DB_TYPE ?? 'postgres') as SupportedDbType;
   const logging = env.DB_LOGGING === 'true';
 
   if (dbType === 'sqljs') {
@@ -56,9 +57,10 @@ export function buildDataSourceOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourc
     logging,
     migrations: ['src/database/migrations/*{.ts,.js}'],
     password: env.DB_PASSWORD ?? 'app',
-    port: Number(env.DB_PORT ?? 3306),
+    port: Number(env.DB_PORT ?? 5432),
     synchronize: false,
-    type: 'mariadb',
+    type: 'postgres',
     username: env.DB_USERNAME ?? 'app',
+    uuidExtension: 'pgcrypto',
   };
 }

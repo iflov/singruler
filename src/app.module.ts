@@ -7,6 +7,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { LoggerModule } from 'nestjs-pino';
 
+import { AuthModule } from './auth/auth.module';
 import { LoggingInterceptor } from './common/interceptors/logger.interceptor';
 import { buildCacheOptions } from './config/cache.config';
 import { buildTypeOrmOptions } from './config/database.config';
@@ -72,6 +73,7 @@ const metricsEnabled = isFeatureEnabled(process.env.PROMETHEUS_ENABLED);
     HealthModule,
     ...(metricsEnabled ? [MetricsModule] : []),
     RedisModule,
+    AuthModule,
     ...(bullmqEnabled && redisEnabled ? [QueueModule] : []),
   ],
   providers: [

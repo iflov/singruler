@@ -1,17 +1,16 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import type { RedisOptions } from 'ioredis';
 import Redis from 'ioredis';
-
-import { buildRedisOptions, isFeatureEnabled } from '../../config/redis.config';
 
 @Injectable()
 export class RedisService implements OnModuleDestroy {
   private readonly client: Redis | null;
-  private readonly enabled: boolean;
 
-  constructor(private readonly configService: ConfigService) {
-    this.enabled = isFeatureEnabled(configService.get<string | boolean>('REDIS_ENABLED'));
-    this.client = this.enabled ? new Redis(buildRedisOptions(configService)) : null;
+  constructor(
+    options: RedisOptions,
+    private readonly enabled: boolean,
+  ) {
+    this.client = enabled ? new Redis(options) : null;
   }
 
   getClient(): Redis | null {
@@ -119,7 +118,9 @@ export class RedisService implements OnModuleDestroy {
     const client = await this.getConnectedClientOrNull();
 
     if (client === null) {
-      throw new Error('Redis is disabled. Set REDIS_ENABLED=true to use Redis-backed features.');
+      throw new Error(
+        'Redis is disabled. Enable the configured Redis provider to use this feature.',
+      );
     }
 
     return client;

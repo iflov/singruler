@@ -1,5 +1,3 @@
-import type { ConfigService } from '@nestjs/config';
-
 import { RedisService } from './redis.service';
 
 interface MockRedisClient {
@@ -23,10 +21,15 @@ jest.mock('ioredis', () => {
   return jest.fn((): MockRedisClient => redisClient);
 });
 
-function createConfigService(values: Record<string, unknown>): ConfigService {
-  return {
-    get: <T>(key: string) => values[key] as T,
-  } as ConfigService;
+function createService(enabled = true): RedisService {
+  return new RedisService(
+    {
+      host: 'redis.example.com',
+      keyPrefix: 'app:',
+      port: 6379,
+    },
+    enabled,
+  );
 }
 
 describe('RedisService', () => {
@@ -49,23 +52,14 @@ describe('RedisService', () => {
   });
 
   describe('constructor', () => {
-    it('creates a Redis client when REDIS_ENABLED is true', () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+    it('creates a Redis client when enabled is true', () => {
+      const service = createService(true);
 
       expect(service.getClient()).not.toBeNull();
     });
 
-    it('does not create a client when REDIS_ENABLED is false', () => {
-      const config = createConfigService({ REDIS_ENABLED: 'false' });
-      const service = new RedisService(config);
-
-      expect(service.getClient()).toBeNull();
-    });
-
-    it('does not create a client when REDIS_ENABLED is undefined', () => {
-      const config = createConfigService({});
-      const service = new RedisService(config);
+    it('does not create a client when enabled is false', () => {
+      const service = createService(false);
 
       expect(service.getClient()).toBeNull();
     });
@@ -73,8 +67,7 @@ describe('RedisService', () => {
 
   describe('ping', () => {
     it('returns PONG when redis is enabled and connected', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
 
       const result = await service.ping();
 
@@ -82,8 +75,7 @@ describe('RedisService', () => {
     });
 
     it('returns DISABLED when redis is not enabled', async () => {
-      const config = createConfigService({});
-      const service = new RedisService(config);
+      const service = createService(false);
 
       const result = await service.ping();
 
@@ -91,8 +83,7 @@ describe('RedisService', () => {
     });
 
     it('calls connect when client status is wait', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
       const client = service.getClient()!;
 
       Object.defineProperty(client, 'status', { value: 'wait', writable: true });
@@ -105,8 +96,7 @@ describe('RedisService', () => {
 
   describe('helpers', () => {
     it('sets, gets, and deletes values', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
       const client = service.getClient()!;
 
       await expect(service.set('key', 'value', 60)).resolves.toBe('OK');
@@ -119,8 +109,7 @@ describe('RedisService', () => {
     });
 
     it('uses SCAN instead of KEYS for delByPrefix', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
       const client = service.getClient()!;
 
       client.scan = jest
@@ -137,8 +126,7 @@ describe('RedisService', () => {
     });
 
     it('supports set membership helpers for session indexes', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
       const client = service.getClient()!;
 
       await expect(service.sAdd('set-key', 'a', 'b')).resolves.toBe(1);
@@ -153,19 +141,17 @@ describe('RedisService', () => {
     });
 
     it('throws a clear error when disabled helpers are used without Redis', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'false' });
-      const service = new RedisService(config);
+      const service = createService(false);
 
       await expect(service.get('key')).rejects.toThrow(
-        'Redis is disabled. Set REDIS_ENABLED=true to use Redis-backed features.',
+        'Redis is disabled. Enable the configured Redis provider to use this feature.',
       );
     });
   });
 
   describe('onModuleDestroy', () => {
     it('calls quit when client exists and is not ended', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
       const client = service.getClient()!;
 
       await service.onModuleDestroy();
@@ -174,8 +160,7 @@ describe('RedisService', () => {
     });
 
     it('does not call quit when client status is end', async () => {
-      const config = createConfigService({ REDIS_ENABLED: 'true' });
-      const service = new RedisService(config);
+      const service = createService(true);
       const client = service.getClient()!;
 
       Object.defineProperty(client, 'status', { value: 'end', writable: true });

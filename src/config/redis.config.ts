@@ -32,6 +32,31 @@ export function buildRedisOptions(configService: ConfigService): RedisOptions {
   };
 }
 
+export function buildSessionRedisUrl(configService: ConfigService): string {
+  const password = configService.get<string>('SESSION_REDIS_PASSWORD');
+  const usernameAndPassword =
+    password === undefined || password === '' ? '' : `:${encodeURIComponent(password)}@`;
+  const host = configService.get<string>('SESSION_REDIS_HOST') ?? 'localhost';
+  const port = configService.get<number>('SESSION_REDIS_PORT') ?? 6379;
+
+  return `redis://${usernameAndPassword}${host}:${port}/0`;
+}
+
+export function buildSessionRedisOptions(configService: ConfigService): RedisOptions {
+  const password = configService.get<string>('SESSION_REDIS_PASSWORD');
+
+  return {
+    db: 0,
+    enableReadyCheck: false,
+    host: configService.get<string>('SESSION_REDIS_HOST') ?? 'localhost',
+    keyPrefix: configService.get<string>('SESSION_REDIS_KEY_PREFIX') ?? 'sess:',
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    password: password === '' ? undefined : password,
+    port: configService.get<number>('SESSION_REDIS_PORT') ?? 6379,
+  };
+}
+
 export function buildBullConnectionOptions(configService: ConfigService): ConnectionOptions {
   const redisOptions = buildRedisOptions(configService);
 

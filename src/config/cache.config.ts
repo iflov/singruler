@@ -3,7 +3,7 @@ import type { ConfigService } from '@nestjs/config';
 import { CacheableMemory } from 'cacheable';
 import { Keyv } from 'keyv';
 
-import { buildRedisUrl, isFeatureEnabled } from './redis.config';
+import { buildSessionRedisUrl, isFeatureEnabled } from './redis.config';
 
 interface CacheStoreOptions {
   stores: Keyv[];
@@ -21,10 +21,10 @@ export function buildCacheOptions(configService: ConfigService): CacheStoreOptio
     }),
   ];
 
-  if (isFeatureEnabled(configService.get<string | boolean>('REDIS_ENABLED'))) {
+  if (isFeatureEnabled(configService.get<string | boolean>('SESSION_REDIS_ENABLED'))) {
     stores.push(
-      createKeyv(buildRedisUrl(configService), {
-        namespace: configService.get<string>('REDIS_KEY_PREFIX') ?? 'app:',
+      createKeyv(buildSessionRedisUrl(configService), {
+        namespace: configService.get<string>('SESSION_REDIS_KEY_PREFIX') ?? 'sess:',
       }),
     );
   }

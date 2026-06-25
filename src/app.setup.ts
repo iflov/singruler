@@ -1,6 +1,7 @@
 import { type INestApplication, ValidationPipe, VersioningType } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 
@@ -11,6 +12,7 @@ export function configureHttpApp(app: INestApplication): INestApplication {
   const configService = app.get(ConfigService);
 
   app.use(helmet());
+  app.use(cookieParser());
   app.useLogger(app.get(Logger));
   app.enableShutdownHooks();
   app.enableVersioning({
