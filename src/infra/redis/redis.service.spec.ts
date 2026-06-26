@@ -13,6 +13,7 @@ interface MockRedisClient {
   srem: jest.Mock<Promise<number>, [string, ...string[]]>;
   set: jest.Mock<Promise<string>, [string, string] | [string, string, 'EX', number]>;
   status: string;
+  xadd: jest.Mock<Promise<string>, [string, '*', ...string[]]>;
 }
 
 let redisClient: MockRedisClient;
@@ -48,6 +49,7 @@ describe('RedisService', () => {
       srem: jest.fn().mockResolvedValue(1),
       set: jest.fn().mockResolvedValue('OK'),
       status: 'ready',
+      xadd: jest.fn().mockResolvedValue('1782372200000-0'),
     };
   });
 
@@ -145,6 +147,38 @@ describe('RedisService', () => {
 
       await expect(service.get('key')).rejects.toThrow(
         'Redis is disabled. Enable the configured Redis provider to use this feature.',
+      );
+    });
+
+    it('adds entries to Redis Streams with XADD', async () => {
+      const service = createService(true);
+      const client = service.getClient()!;
+
+      await expect(
+        service.xAdd('analysis:jobs', {
+          objectKey: 'users/user-id/sessions/session-id/recording.wav',
+          sessionId: 'session-id',
+          userId: 'user-id',
+        }),
+      ).resolves.toBe('1782372200000-0');
+
+      expect(client.xadd).toHaveBeenCalledWith(
+        'analysis:jobs',
+        '*',
+        'objectKey',
+        'users/user-id/sessions/session-id/recording.wav',
+        'sessionId',
+        'session-id',
+        'userId',
+        'user-id',
+      );
+    });
+
+    it('rejects empty XADD payloads', async () => {
+      const service = createService(true);
+
+      await expect(service.xAdd('analysis:jobs', {})).rejects.toThrow(
+        'Redis XADD requires at least one field',
       );
     });
   });

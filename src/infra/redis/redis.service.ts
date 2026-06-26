@@ -96,6 +96,25 @@ export class RedisService implements OnModuleDestroy {
     return client.expire(key, ttlSeconds);
   }
 
+  async xAdd(stream: string, fields: Record<string, string>): Promise<string> {
+    const entries = Object.entries(fields);
+
+    if (entries.length === 0) {
+      throw new Error('Redis XADD requires at least one field');
+    }
+
+    const client = await this.getRequiredConnectedClient();
+    const flatFields = entries.flatMap(([key, value]) => [key, value]);
+
+    const entryId = await client.xadd(stream, '*', ...flatFields);
+
+    if (entryId === null) {
+      throw new Error('Redis XADD did not return an entry id');
+    }
+
+    return entryId;
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (this.client !== null && this.client.status !== 'end') {
       await this.client.quit();
