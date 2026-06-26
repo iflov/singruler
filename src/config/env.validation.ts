@@ -25,7 +25,7 @@ export const validationSchema = Joi.object({
   REDIS_HOST_PORT: Joi.number().port().default(6379),
   REDIS_PASSWORD: Joi.string().allow('').default(''),
   REDIS_DB: Joi.number().integer().min(0).default(0),
-  REDIS_KEY_PREFIX: Joi.string().default('app:'),
+  REDIS_KEY_PREFIX: Joi.string().allow('').default(''),
   SESSION_REDIS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
   SESSION_REDIS_HOST: Joi.string().hostname().default('localhost'),
   DOCKER_SESSION_REDIS_HOST: Joi.string().default('redis-session'),
@@ -51,6 +51,21 @@ export const validationSchema = Joi.object({
   JWT_ACCESS_TTL: Joi.string().default('900s'),
   JWT_REFRESH_TTL_DAYS: Joi.number().integer().positive().default(14),
   REFRESH_COOKIE_NAME: Joi.string().default('rt'),
+  GCS_BUCKET: Joi.string().default('singruler-local'),
+  GCS_PROJECT_ID: Joi.string().default('singruler-local'),
+  STORAGE_PROVIDER: Joi.string().valid('gcs').default('gcs'),
+  STORAGE_ENDPOINT: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .allow('')
+    .default(''),
+  STORAGE_PUBLIC_ENDPOINT: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .allow('')
+    .default(''),
+  SIGNED_URL_TTL_SEC: Joi.number().integer().positive().default(900),
+  ANALYSIS_STREAM: Joi.string().default('analysis:jobs'),
+  ANALYSIS_GROUP: Joi.string().default('audio-workers'),
+  GOOGLE_APPLICATION_CREDENTIALS: Joi.string().allow(''),
   GRAFANA_HOST_PORT: Joi.number().port().default(3001),
   GRAFANA_ADMIN_USER: Joi.string(),
   GRAFANA_ADMIN_PASSWORD: Joi.string(),

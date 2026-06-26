@@ -32,7 +32,7 @@ describe('validationSchema', () => {
       expect(value.REDIS_HOST_PORT).toBe(6379);
       expect(value.REDIS_PASSWORD).toBe('');
       expect(value.REDIS_DB).toBe(0);
-      expect(value.REDIS_KEY_PREFIX).toBe('app:');
+      expect(value.REDIS_KEY_PREFIX).toBe('');
       expect(value.SESSION_REDIS_ENABLED).toBe(true);
       expect(value.SESSION_REDIS_HOST).toBe('localhost');
       expect(value.DOCKER_SESSION_REDIS_HOST).toBe('redis-session');
@@ -58,6 +58,14 @@ describe('validationSchema', () => {
       expect(value.JWT_ACCESS_TTL).toBe('900s');
       expect(value.JWT_REFRESH_TTL_DAYS).toBe(14);
       expect(value.REFRESH_COOKIE_NAME).toBe('rt');
+      expect(value.GCS_BUCKET).toBe('singruler-local');
+      expect(value.GCS_PROJECT_ID).toBe('singruler-local');
+      expect(value.STORAGE_PROVIDER).toBe('gcs');
+      expect(value.STORAGE_ENDPOINT).toBe('');
+      expect(value.STORAGE_PUBLIC_ENDPOINT).toBe('');
+      expect(value.SIGNED_URL_TTL_SEC).toBe(900);
+      expect(value.ANALYSIS_STREAM).toBe('analysis:jobs');
+      expect(value.ANALYSIS_GROUP).toBe('audio-workers');
       expect(value.GRAFANA_HOST_PORT).toBe(3001);
     });
 
@@ -120,6 +128,15 @@ describe('validationSchema', () => {
         JWT_ACCESS_TTL: '600s',
         JWT_REFRESH_TTL_DAYS: 30,
         REFRESH_COOKIE_NAME: 'refresh_token',
+        GCS_BUCKET: 'singruler-prod',
+        GCS_PROJECT_ID: 'singruler-project',
+        STORAGE_PROVIDER: 'gcs',
+        STORAGE_ENDPOINT: 'http://fake-gcs:4443',
+        STORAGE_PUBLIC_ENDPOINT: 'http://localhost:4443',
+        SIGNED_URL_TTL_SEC: 600,
+        ANALYSIS_STREAM: 'analysis:custom',
+        ANALYSIS_GROUP: 'workers-prod',
+        GOOGLE_APPLICATION_CREDENTIALS: '/var/secrets/google/key.json',
         GRAFANA_HOST_PORT: 3002,
         GRAFANA_ADMIN_USER: 'admin',
         GRAFANA_ADMIN_PASSWORD: 'grafana-secret',
@@ -134,6 +151,10 @@ describe('validationSchema', () => {
       expect(value.REDIS_DB).toBe(2);
       expect(value.SESSION_REDIS_KEY_PREFIX).toBe('auth:');
       expect(value.JWT_REFRESH_TTL_DAYS).toBe(30);
+      expect(value.GCS_BUCKET).toBe('singruler-prod');
+      expect(value.STORAGE_ENDPOINT).toBe('http://fake-gcs:4443');
+      expect(value.STORAGE_PUBLIC_ENDPOINT).toBe('http://localhost:4443');
+      expect(value.ANALYSIS_STREAM).toBe('analysis:custom');
     });
   });
 
@@ -168,6 +189,10 @@ describe('validationSchema', () => {
       ['POSTGRES_HOST_PORT', 99999, '"POSTGRES_HOST_PORT" must be a valid port'],
       ['JWT_ACCESS_SECRET', 'short', '"JWT_ACCESS_SECRET" length must be at least'],
       ['JWT_REFRESH_TTL_DAYS', 0, '"JWT_REFRESH_TTL_DAYS" must be a positive number'],
+      ['STORAGE_PROVIDER', 'filesystem', '"STORAGE_PROVIDER" must be'],
+      ['STORAGE_ENDPOINT', 'not-a-url', '"STORAGE_ENDPOINT" must be a valid uri'],
+      ['STORAGE_PUBLIC_ENDPOINT', 'not-a-url', '"STORAGE_PUBLIC_ENDPOINT" must be a valid uri'],
+      ['SIGNED_URL_TTL_SEC', 0, '"SIGNED_URL_TTL_SEC" must be a positive number'],
       ['GRAFANA_HOST_PORT', 99999, '"GRAFANA_HOST_PORT" must be a valid port'],
     ])('rejects %s = %s', (key, input, expectedMessage) => {
       const payload = {

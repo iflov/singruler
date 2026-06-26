@@ -65,7 +65,7 @@ describe('buildRedisOptions', () => {
       db: 0,
       enableReadyCheck: false,
       host: 'localhost',
-      keyPrefix: 'app:',
+      keyPrefix: '',
       lazyConnect: true,
       maxRetriesPerRequest: 1,
       password: undefined,
