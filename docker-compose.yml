@@ -12,6 +12,8 @@ services:
         condition: service_started
       redis-session:
         condition: service_started
+      fake-gcs-server:
+        condition: service_started
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       APP_NAME: ${APP_NAME:-barebones}
@@ -31,7 +33,7 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_DB: ${REDIS_DB:-0}
-      REDIS_KEY_PREFIX: '${REDIS_KEY_PREFIX:-app:}'
+      REDIS_KEY_PREFIX: '${REDIS_KEY_PREFIX:-}'
       SESSION_REDIS_ENABLED: ${SESSION_REDIS_ENABLED:-true}
       SESSION_REDIS_HOST: ${DOCKER_SESSION_REDIS_HOST:-redis-session}
       SESSION_REDIS_PORT: ${SESSION_REDIS_PORT:-6379}
@@ -52,6 +54,14 @@ services:
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-900s}
       JWT_REFRESH_TTL_DAYS: ${JWT_REFRESH_TTL_DAYS:-14}
       REFRESH_COOKIE_NAME: ${REFRESH_COOKIE_NAME:-rt}
+      GCS_BUCKET: ${GCS_BUCKET:-singruler-local}
+      GCS_PROJECT_ID: ${GCS_PROJECT_ID:-singruler-local}
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-gcs}
+      STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-http://fake-gcs-server:4443}
+      STORAGE_PUBLIC_ENDPOINT: ${STORAGE_PUBLIC_ENDPOINT:-http://localhost:4443}
+      SIGNED_URL_TTL_SEC: ${SIGNED_URL_TTL_SEC:-900}
+      ANALYSIS_STREAM: ${ANALYSIS_STREAM:-analysis:jobs}
+      ANALYSIS_GROUP: ${ANALYSIS_GROUP:-audio-workers}
     ports:
       - '${APP_HOST_PORT:-3000}:3000'
 
@@ -89,6 +99,16 @@ services:
     ports:
       - '${SESSION_REDIS_HOST_PORT:-6380}:6379'
     command: ['redis-server', '--save', '60', '1', '--loglevel', 'warning']
+
+  fake-gcs-server:
+    image: fsouza/fake-gcs-server:latest
+    container_name: fake-gcs-server
+    restart: unless-stopped
+    ports:
+      - '${FAKE_GCS_HOST_PORT:-4443}:4443'
+    command: ['-scheme', 'http', '-public-host', 'localhost:${FAKE_GCS_HOST_PORT:-4443}']
+    volumes:
+      - ./infra/fake-gcs:/data
 
   loki:
     image: grafana/loki:3.4.6

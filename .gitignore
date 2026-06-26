@@ -1,6 +1,9 @@
 node_modules
 dist
 coverage
+.venv-worker-audio
+__pycache__
+*.pyc
 .env
 .env.local
 .DS_Store
