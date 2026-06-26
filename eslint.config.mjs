@@ -13,6 +13,7 @@ export default tseslint.config(
   {
     ignores: [
       '.husky/**',
+      '.venv-worker-audio/**',
       'commitlint.config.cjs',
       'coverage/**',
       'dist/**',
