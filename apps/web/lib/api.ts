@@ -1,0 +1,126 @@
+export interface ApiEnvelope<T> {
+  code: number;
+  data: T | null;
+  message: string;
+}
+
+export interface AuthUser {
+  createdAt: string;
+  email: string;
+  id: string;
+}
+
+export interface AuthPayload {
+  accessToken: string;
+  user: AuthUser;
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+let accessToken: string | null = null;
+let refreshPromise: Promise<AuthPayload> | null = null;
+let authInvalidationHandler: (() => void) | null = null;
+
+export function getAccessToken(): string | null {
+  return accessToken;
+}
+
+export function setAccessToken(token: string | null): void {
+  accessToken = token;
+}
+
+export function clearAccessToken(): void {
+  accessToken = null;
+}
+
+export function setAuthInvalidationHandler(handler: (() => void) | null): void {
+  authInvalidationHandler = handler;
+}
+
+export async function unwrap<T>(response: Response): Promise<T> {
+  const payload = (await response.json()) as ApiEnvelope<T>;
+
+  if (!response.ok || payload.code < 200 || payload.code >= 300 || payload.message !== 'ok') {
+    throw new ApiError(payload.message || response.statusText, response.status, payload.code);
+  }
+
+  return payload.data as T;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  options: { retryOnUnauthorized?: boolean } = {},
+): Promise<T> {
+  const retryOnUnauthorized = options.retryOnUnauthorized ?? true;
+  let response = await rawFetch(path, init);
+
+  if (response.status === 401 && retryOnUnauthorized && path !== '/v1/auth/refresh') {
+    try {
+      await refreshAccessToken();
+      response = await rawFetch(path, init);
+    } catch {
+      invalidateAuth();
+    }
+  }
+
+  return unwrap<T>(response);
+}
+
+export async function refreshAccessToken(): Promise<AuthPayload> {
+  refreshPromise ??= performRefreshAccessToken().finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
+}
+
+async function performRefreshAccessToken(): Promise<AuthPayload> {
+  const response = await rawFetch('/v1/auth/refresh', { method: 'POST' }, false);
+  const payload = await unwrap<AuthPayload>(response);
+  setAccessToken(payload.accessToken);
+  return payload;
+}
+
+function invalidateAuth(): void {
+  clearAccessToken();
+  authInvalidationHandler?.();
+}
+
+async function rawFetch(
+  path: string,
+  init: RequestInit = {},
+  includeAuthorization = true,
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getAccessToken();
+
+  if (includeAuthorization && token !== null) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  return fetch(`${getApiBaseUrl()}${path}`, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+}
+
+function getApiBaseUrl(): string {
+  const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
+
+  if (baseUrl === undefined || baseUrl.trim() === '') {
+    throw new Error('NEXT_PUBLIC_API_BASE_URL is required');
+  }
+
+  return baseUrl.replace(/\/$/, '');
+}

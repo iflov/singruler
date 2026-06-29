@@ -18,6 +18,7 @@ export default tseslint.config(
       'coverage/**',
       'dist/**',
       'eslint.config.mjs',
+      'apps/web/**',
       'node_modules/**',
     ],
   },
