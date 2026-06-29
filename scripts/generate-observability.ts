@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { format } from 'prettier';
+
 import { observabilityConfig } from '../src/config/observability.config';
 
 const DASHBOARD_FILES = [
@@ -96,6 +98,10 @@ function rewriteDashboardValue(value: unknown, key?: string): unknown {
   return value;
 }
 
+async function formatArtifact(contents: string, parser: 'json' | 'yaml'): Promise<string> {
+  return format(contents, { parser });
+}
+
 function writeFile(path: string, contents: string, checkOnly: boolean): string | null {
   const normalized = `${contents.trimEnd()}\n`;
   const existing = readFileSync(path, 'utf8');
@@ -112,28 +118,37 @@ function writeFile(path: string, contents: string, checkOnly: boolean): string |
   return null;
 }
 
-function rewriteDashboard(path: string, checkOnly: boolean): string | null {
+async function rewriteDashboard(path: string, checkOnly: boolean): Promise<string | null> {
   const existing = JSON.parse(readFileSync(path, 'utf8')) as unknown;
   const rewritten = rewriteDashboardValue(existing);
-  const next = `${JSON.stringify(rewritten, null, 2)}\n`;
+  const next = await formatArtifact(JSON.stringify(rewritten), 'json');
 
   return writeFile(path, next, checkOnly);
 }
 
-function main(): void {
+function formatError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.stack ?? error.message;
+  }
+
+  return String(error);
+}
+
+async function main(): Promise<void> {
   const checkOnly = process.argv.includes('--check');
   const changedFiles: string[] = [];
 
   const prometheusPath = join(process.cwd(), PROMETHEUS_OUTPUT_PATH);
   mkdirSync(dirname(prometheusPath), { recursive: true });
 
-  const promResult = writeFile(prometheusPath, renderPrometheusConfig(), checkOnly);
+  const prometheusConfig = await formatArtifact(renderPrometheusConfig(), 'yaml');
+  const promResult = writeFile(prometheusPath, prometheusConfig, checkOnly);
   if (promResult !== null) {
     changedFiles.push(promResult);
   }
 
   for (const file of DASHBOARD_FILES) {
-    const result = rewriteDashboard(join(process.cwd(), file), checkOnly);
+    const result = await rewriteDashboard(join(process.cwd(), file), checkOnly);
     if (result !== null) {
       changedFiles.push(result);
     }
@@ -150,4 +165,7 @@ function main(): void {
   }
 }
 
-main();
+main().catch((error: unknown) => {
+  process.stderr.write(`${formatError(error)}\n`);
+  process.exit(1);
+});

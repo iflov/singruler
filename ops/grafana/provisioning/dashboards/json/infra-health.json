@@ -1,7 +1,5 @@
 {
-  "annotations": {
-    "list": []
-  },
+  "annotations": { "list": [] },
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -11,37 +9,18 @@
     {
       "title": "Database Health",
       "type": "stat",
-      "gridPos": {
-        "x": 0,
-        "y": 0,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_health_check_status{job=\"app\",indicator=\"database\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -49,37 +28,18 @@
     {
       "title": "Memory Heap Health",
       "type": "stat",
-      "gridPos": {
-        "x": 6,
-        "y": 0,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_health_check_status{job=\"app\",indicator=\"memory_heap\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -87,37 +47,18 @@
     {
       "title": "Storage Health",
       "type": "stat",
-      "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_health_check_status{job=\"app\",indicator=\"storage\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -125,37 +66,18 @@
     {
       "title": "Redis Health",
       "type": "stat",
-      "gridPos": {
-        "x": 18,
-        "y": 0,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_health_check_status{job=\"app\",indicator=\"redis\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -163,25 +85,14 @@
     {
       "title": "Error Log Stream",
       "type": "logs",
-      "gridPos": {
-        "x": 0,
-        "y": 5,
-        "w": 12,
-        "h": 10
-      },
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 10 },
+      "datasource": { "type": "loki", "uid": "loki" },
       "targets": [
         {
           "refId": "A",
           "expr": "{app=~\"$app\", env=~\"$env\"} |= \"ERROR\"",
           "queryType": "range",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
+          "datasource": { "type": "loki", "uid": "loki" },
           "editorMode": "code"
         }
       ],
@@ -199,23 +110,12 @@
     {
       "title": "Error Rate Trend",
       "type": "timeseries",
-      "gridPos": {
-        "x": 12,
-        "y": 5,
-        "w": 12,
-        "h": 10
-      },
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 10 },
+      "datasource": { "type": "loki", "uid": "loki" },
       "targets": [
         {
           "refId": "A",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
+          "datasource": { "type": "loki", "uid": "loki" },
           "expr": "sum(rate(({app=~\"$app\", env=~\"$env\"} |= \"ERROR\") [5m]))",
           "queryType": "range",
           "editorMode": "code"
@@ -223,9 +123,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
+          "color": { "mode": "palette-classic" },
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "smooth",
@@ -239,49 +137,25 @@
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "single"
-        }
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "single" }
       }
     },
     {
       "title": "Process Uptime",
       "type": "stat",
-      "gridPos": {
-        "x": 0,
-        "y": 15,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 0, "y": 15, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "time() - app_process_start_time_seconds{job=\"app\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -289,73 +163,35 @@
     {
       "title": "Heap Usage % (allocated)",
       "type": "gauge",
-      "gridPos": {
-        "x": 6,
-        "y": 15,
-        "w": 6,
-        "h": 6
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 6, "y": 15, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "100 * app_nodejs_heap_size_used_bytes{job=\"app\"} / clamp_min(app_nodejs_heap_size_total_bytes{job=\"app\"}, 1)",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "percent" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        }
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
       }
     },
     {
       "title": "Heap Used",
       "type": "stat",
-      "gridPos": {
-        "x": 12,
-        "y": 15,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 12, "y": 15, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_nodejs_heap_size_used_bytes{job=\"app\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -363,37 +199,18 @@
     {
       "title": "Heap Allocated",
       "type": "stat",
-      "gridPos": {
-        "x": 18,
-        "y": 15,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 18, "y": 15, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_nodejs_heap_size_total_bytes{job=\"app\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -401,37 +218,18 @@
     {
       "title": "RSS Memory",
       "type": "stat",
-      "gridPos": {
-        "x": 0,
-        "y": 21,
-        "w": 6,
-        "h": 5
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "gridPos": { "x": 0, "y": 21, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
           "expr": "app_process_resident_memory_bytes{job=\"app\"}",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "values": false
-        },
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
         "orientation": "auto",
         "colorMode": "value"
       }
@@ -444,15 +242,8 @@
     "list": [
       {
         "allValue": ".+",
-        "current": {
-          "selected": true,
-          "text": "All",
-          "value": "$__all"
-        },
-        "datasource": {
-          "type": "loki",
-          "uid": "loki"
-        },
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "loki", "uid": "loki" },
         "definition": "label_values(app)",
         "hide": 0,
         "includeAll": true,
@@ -474,15 +265,8 @@
       },
       {
         "allValue": ".+",
-        "current": {
-          "selected": true,
-          "text": "All",
-          "value": "$__all"
-        },
-        "datasource": {
-          "type": "loki",
-          "uid": "loki"
-        },
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "loki", "uid": "loki" },
         "definition": "label_values({app=~\"$app\"}, env)",
         "hide": 0,
         "includeAll": true,
@@ -504,10 +288,7 @@
       }
     ]
   },
-  "time": {
-    "from": "now-1h",
-    "to": "now"
-  },
+  "time": { "from": "now-1h", "to": "now" },
   "timepicker": {},
   "timezone": "browser",
   "title": "Infrastructure Health",
