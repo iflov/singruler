@@ -7,10 +7,15 @@ import { Logger } from 'nestjs-pino';
 
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
+import { parseCorsOrigins } from './common/utils/origin.util';
 
 export function configureHttpApp(app: INestApplication): INestApplication {
   const configService = app.get(ConfigService);
 
+  app.enableCors({
+    credentials: true,
+    origin: parseCorsOrigins(configService.get<string>('WEB_ORIGIN') ?? 'http://localhost:3002'),
+  });
   app.use(helmet());
   app.use(cookieParser());
   app.useLogger(app.get(Logger));

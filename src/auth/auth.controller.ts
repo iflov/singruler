@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   Post,
@@ -12,6 +13,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 
+import { parseOriginList } from '../common/utils/origin.util';
 import { AuthService } from './auth.service';
 import type { AuthRequestContext, AuthTokenResponse, JwtPrincipal } from './auth.types';
 import { CurrentUser } from './decorators/current-user.decorator';
@@ -23,6 +25,8 @@ interface PublicAuthTokenResponse {
   accessToken: string;
   user: AuthTokenResponse['user'];
 }
+
+type RefreshCookieSameSite = 'lax' | 'none';
 
 @Controller({ path: 'auth', version: '1' })
 export class AuthController {
@@ -43,6 +47,7 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<PublicAuthTokenResponse> {
+    this.assertAllowedCookieRequestOrigin(request);
     const auth = await this.authService.login(dto, this.getRequestContext(request));
     this.setRefreshCookie(response, auth.refreshToken, auth.refreshExpiresAt);
 
@@ -55,6 +60,7 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<PublicAuthTokenResponse> {
+    this.assertAllowedCookieRequestOrigin(request);
     const auth = await this.authService.refresh(this.getRefreshCookie(request));
     this.setRefreshCookie(response, auth.refreshToken, auth.refreshExpiresAt);
 
@@ -67,6 +73,7 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ loggedOut: true }> {
+    this.assertAllowedCookieRequestOrigin(request);
     const result = await this.authService.logout(this.getRefreshCookie(request));
     this.clearRefreshCookie(response);
 
@@ -96,16 +103,16 @@ export class AuthController {
     response.cookie(this.getRefreshCookieName(), refreshToken, {
       expires: expiresAt,
       httpOnly: true,
-      sameSite: 'lax',
-      secure: this.isProduction(),
+      sameSite: this.getRefreshCookieSameSite(),
+      secure: this.getRefreshCookieSecure(),
     });
   }
 
   private clearRefreshCookie(response: Response): void {
     response.clearCookie(this.getRefreshCookieName(), {
       httpOnly: true,
-      sameSite: 'lax',
-      secure: this.isProduction(),
+      sameSite: this.getRefreshCookieSameSite(),
+      secure: this.getRefreshCookieSecure(),
     });
   }
 
@@ -113,8 +120,42 @@ export class AuthController {
     return this.configService.get<string>('REFRESH_COOKIE_NAME') ?? 'rt';
   }
 
-  private isProduction(): boolean {
-    return this.configService.get<string>('NODE_ENV') === 'production';
+  private getRefreshCookieSameSite(): RefreshCookieSameSite {
+    return this.configService.get<RefreshCookieSameSite>('COOKIE_SAMESITE') ?? 'lax';
+  }
+
+  private getRefreshCookieSecure(): boolean {
+    return this.configService.get<boolean>('COOKIE_SECURE') ?? false;
+  }
+
+  private assertAllowedCookieRequestOrigin(request: Request): void {
+    const requestOrigin = request.get('origin') ?? this.getRefererOrigin(request.get('referer'));
+
+    if (requestOrigin === null) {
+      return;
+    }
+
+    if (!this.getAllowedWebOrigins().includes(requestOrigin)) {
+      throw new ForbiddenException('Invalid auth origin');
+    }
+  }
+
+  private getRefererOrigin(referer: string | undefined): string | null {
+    if (referer === undefined || referer === '') {
+      return null;
+    }
+
+    try {
+      return new URL(referer).origin;
+    } catch {
+      throw new ForbiddenException('Invalid auth origin');
+    }
+  }
+
+  private getAllowedWebOrigins(): string[] {
+    const value = this.configService.get<string>('WEB_ORIGIN') ?? 'http://localhost:3002';
+
+    return parseOriginList(value);
   }
 
   private getRequestContext(request: Request): AuthRequestContext {

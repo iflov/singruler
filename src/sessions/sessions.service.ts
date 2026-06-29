@@ -11,6 +11,7 @@ import { STORAGE, type StoragePort } from '../storage/storage.port';
 import { CreateUploadUrlDto } from './dto/create-upload-url.dto';
 import { Session } from './entities/session.entity';
 import { SessionMetric } from './entities/session-metric.entity';
+import { WeaknessFlag } from './entities/weakness-flag.entity';
 
 export interface UploadUrlResponse {
   expiresAt: string;
@@ -20,10 +21,25 @@ export interface UploadUrlResponse {
 }
 
 export interface SessionMetricResponse {
+  analyzerVersion: string | null;
   createdAt: string;
   durationS: number | null;
+  dynamicRangeSt: number | null;
+  f0MaxHz: number | null;
+  f0MinHz: number | null;
   id: string;
+  longestSustainS: number | null;
+  pitchStabilityCents: number | null;
+  voicedFrameCount: number | null;
   voicedRatio: number | null;
+}
+
+export interface WeaknessFlagResponse {
+  createdAt: string;
+  evidence: Record<string, unknown>;
+  id: string;
+  severity: string;
+  tag: string;
 }
 
 export interface SessionResponse {
@@ -35,6 +51,7 @@ export interface SessionResponse {
   originalFilename: string | null;
   status: Session['status'];
   updatedAt: string;
+  weaknessFlags: WeaknessFlagResponse[];
 }
 
 @Injectable()
@@ -96,10 +113,28 @@ export class SessionsService {
     return this.toSessionResponse(session);
   }
 
+  async listOwned(userId: string): Promise<SessionResponse[]> {
+    const sessions = await this.sessions.find({
+      order: {
+        createdAt: 'DESC',
+      },
+      relations: {
+        metric: true,
+        weaknessFlags: true,
+      },
+      where: {
+        userId,
+      },
+    });
+
+    return sessions.map((session) => this.toSessionResponse(session));
+  }
+
   private async getOwnedOrThrow(userId: string, sessionId: string): Promise<Session> {
     const session = await this.sessions.findOne({
       relations: {
         metric: true,
+        weaknessFlags: true,
       },
       where: {
         id: sessionId,
@@ -127,15 +162,35 @@ export class SessionsService {
       originalFilename: session.originalFilename,
       status: session.status,
       updatedAt: toIsoString(session.updatedAt),
+      weaknessFlags: (session.weaknessFlags ?? [])
+        .toSorted((left, right) => left.tag.localeCompare(right.tag))
+        .map((flag) => this.toFlagResponse(flag)),
     };
   }
 
   private toMetricResponse(metric: SessionMetric): SessionMetricResponse {
     return {
+      analyzerVersion: metric.analyzerVersion,
       createdAt: toIsoString(metric.createdAt),
       durationS: metric.durationS,
+      dynamicRangeSt: metric.dynamicRangeSt,
+      f0MaxHz: metric.f0MaxHz,
+      f0MinHz: metric.f0MinHz,
       id: metric.id,
+      longestSustainS: metric.longestSustainS,
+      pitchStabilityCents: metric.pitchStabilityCents,
+      voicedFrameCount: metric.voicedFrameCount,
       voicedRatio: metric.voicedRatio,
+    };
+  }
+
+  private toFlagResponse(flag: WeaknessFlag): WeaknessFlagResponse {
+    return {
+      createdAt: toIsoString(flag.createdAt),
+      evidence: flag.evidence,
+      id: flag.id,
+      severity: flag.severity,
+      tag: flag.tag,
     };
   }
 }

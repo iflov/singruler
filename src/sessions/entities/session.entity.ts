@@ -4,6 +4,7 @@ import {
   Entity,
   JoinColumn,
   ManyToOne,
+  OneToMany,
   OneToOne,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -11,6 +12,7 @@ import {
 
 import { User } from '../../auth/entities/user.entity';
 import { SessionMetric } from './session-metric.entity';
+import { WeaknessFlag } from './weakness-flag.entity';
 
 export type SessionStatus = 'pending' | 'uploaded' | 'processing' | 'analyzed' | 'failed';
 
@@ -46,4 +48,7 @@ export class Session {
 
   @OneToOne(() => SessionMetric, (metric) => metric.session)
   metric?: SessionMetric | null;
+
+  @OneToMany(() => WeaknessFlag, (flag) => flag.session)
+  weaknessFlags?: WeaknessFlag[];
 }

@@ -7,7 +7,9 @@ import wave
 
 import numpy as np
 
-from worker_audio.processor import analyze_audio_bytes
+from worker_audio.config import ANALYZER_VERSION
+from worker_audio.processor import analyze_audio_bytes, dynamic_range_st
+from worker_audio.rules import apply_rules
 
 
 SAMPLE_RATE = 16_000
@@ -36,6 +38,15 @@ class ProcessorTest(unittest.TestCase):
         self.assertAlmostEqual(metrics.duration_s, DURATION_S, places=2)
         self.assertGreaterEqual(metrics.voiced_ratio, 0.98)
         self.assertLessEqual(metrics.voiced_ratio, 1.0)
+        self.assertIsNotNone(metrics.pitch_stability_cents)
+        self.assertLessEqual(metrics.pitch_stability_cents or 0.0, 5.0)
+        self.assertIsNotNone(metrics.f0_min_hz)
+        self.assertIsNotNone(metrics.f0_max_hz)
+        self.assertLessEqual(dynamic_range_st(metrics.f0_min_hz, metrics.f0_max_hz) or 0.0, 1.0)
+        self.assertIsNotNone(metrics.longest_sustain_s)
+        self.assertGreaterEqual(metrics.voiced_frame_count, 1)
+        self.assertEqual(metrics.analyzer_version, ANALYZER_VERSION)
+        self.assertIsInstance(apply_rules(metrics), list)
 
     def test_silence_has_duration_and_zero_voiced_ratio(self) -> None:
         samples = np.zeros(int(SAMPLE_RATE * DURATION_S), dtype=np.float32)
@@ -44,6 +55,12 @@ class ProcessorTest(unittest.TestCase):
 
         self.assertAlmostEqual(metrics.duration_s, DURATION_S, places=2)
         self.assertEqual(metrics.voiced_ratio, 0.0)
+        self.assertIsNone(metrics.pitch_stability_cents)
+        self.assertIsNone(metrics.f0_min_hz)
+        self.assertIsNone(metrics.f0_max_hz)
+        self.assertIsNone(metrics.longest_sustain_s)
+        self.assertEqual(metrics.voiced_frame_count, 0)
+        self.assertEqual(metrics.analyzer_version, ANALYZER_VERSION)
 
 
 if __name__ == "__main__":

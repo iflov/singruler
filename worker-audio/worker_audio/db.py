@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from .config import WorkerConfig
 from .processor import AudioMetrics
+from .rules import WeaknessFlag
 
 
 def mark_processing(config: WorkerConfig, session_id: str) -> None:
@@ -14,24 +16,91 @@ def mark_processing(config: WorkerConfig, session_id: str) -> None:
         )
 
 
-def save_metrics(config: WorkerConfig, session_id: str, metrics: AudioMetrics) -> None:
+def save_metrics_and_flags(
+    config: WorkerConfig,
+    session_id: str,
+    metrics: AudioMetrics,
+    flags: list[WeaknessFlag],
+) -> None:
     with psycopg.connect(config.pg_dsn) as conn:
         with conn.transaction():
-            conn.execute(
-                """
-                INSERT INTO session_metrics (session_id, duration_s, voiced_ratio)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (session_id)
-                DO UPDATE SET
-                  duration_s = EXCLUDED.duration_s,
-                  voiced_ratio = EXCLUDED.voiced_ratio
-                """,
-                (session_id, metrics.duration_s, metrics.voiced_ratio),
-            )
+            _save_metrics_in_tx(conn, session_id, metrics)
+            save_weakness_flags(session_id, flags, conn)
             conn.execute(
                 "UPDATE sessions SET status = 'analyzed', updated_at = now() WHERE id = %s",
                 (session_id,),
             )
+
+
+def save_metrics(config: WorkerConfig, session_id: str, metrics: AudioMetrics) -> None:
+    save_metrics_and_flags(config, session_id, metrics, [])
+
+
+def _save_metrics_in_tx(conn: psycopg.Connection, session_id: str, metrics: AudioMetrics) -> None:
+    conn.execute(
+        """
+        INSERT INTO session_metrics (
+          session_id,
+          duration_s,
+          voiced_ratio,
+          pitch_stability_cents,
+          f0_min_hz,
+          f0_max_hz,
+          longest_sustain_s,
+          voiced_frame_count,
+          analyzer_version
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (session_id)
+        DO UPDATE SET
+          duration_s = EXCLUDED.duration_s,
+          voiced_ratio = EXCLUDED.voiced_ratio,
+          pitch_stability_cents = EXCLUDED.pitch_stability_cents,
+          f0_min_hz = EXCLUDED.f0_min_hz,
+          f0_max_hz = EXCLUDED.f0_max_hz,
+          longest_sustain_s = EXCLUDED.longest_sustain_s,
+          voiced_frame_count = EXCLUDED.voiced_frame_count,
+          analyzer_version = EXCLUDED.analyzer_version
+        """,
+        (
+            session_id,
+            metrics.duration_s,
+            metrics.voiced_ratio,
+            metrics.pitch_stability_cents,
+            metrics.f0_min_hz,
+            metrics.f0_max_hz,
+            metrics.longest_sustain_s,
+            metrics.voiced_frame_count,
+            metrics.analyzer_version,
+        ),
+    )
+
+
+def save_weakness_flags(
+    session_id: str,
+    flags: list[WeaknessFlag],
+    conn: psycopg.Connection,
+) -> None:
+    conn.execute("DELETE FROM weakness_flags WHERE session_id = %s", (session_id,))
+
+    for flag in flags:
+        conn.execute(
+            """
+            INSERT INTO weakness_flags (
+              session_id,
+              tag,
+              severity,
+              evidence
+            )
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (session_id, tag)
+            DO UPDATE SET
+              severity = EXCLUDED.severity,
+              evidence = EXCLUDED.evidence,
+              created_at = now()
+            """,
+            (session_id, flag.tag, flag.severity, Jsonb(flag.evidence)),
+        )
 
 
 def mark_failed(config: WorkerConfig, session_id: str) -> None:

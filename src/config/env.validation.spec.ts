@@ -58,6 +58,9 @@ describe('validationSchema', () => {
       expect(value.JWT_ACCESS_TTL).toBe('900s');
       expect(value.JWT_REFRESH_TTL_DAYS).toBe(14);
       expect(value.REFRESH_COOKIE_NAME).toBe('rt');
+      expect(value.COOKIE_SAMESITE).toBe('lax');
+      expect(value.COOKIE_SECURE).toBe(false);
+      expect(value.WEB_ORIGIN).toBe('http://localhost:3002');
       expect(value.GCS_BUCKET).toBe('singruler-local');
       expect(value.GCS_PROJECT_ID).toBe('singruler-local');
       expect(value.STORAGE_PROVIDER).toBe('gcs');
@@ -128,6 +131,9 @@ describe('validationSchema', () => {
         JWT_ACCESS_TTL: '600s',
         JWT_REFRESH_TTL_DAYS: 30,
         REFRESH_COOKIE_NAME: 'refresh_token',
+        COOKIE_SAMESITE: 'none',
+        COOKIE_SECURE: true,
+        WEB_ORIGIN: 'https://web.example.com,https://admin.example.com',
         GCS_BUCKET: 'singruler-prod',
         GCS_PROJECT_ID: 'singruler-project',
         STORAGE_PROVIDER: 'gcs',
@@ -151,6 +157,9 @@ describe('validationSchema', () => {
       expect(value.REDIS_DB).toBe(2);
       expect(value.SESSION_REDIS_KEY_PREFIX).toBe('auth:');
       expect(value.JWT_REFRESH_TTL_DAYS).toBe(30);
+      expect(value.COOKIE_SAMESITE).toBe('none');
+      expect(value.COOKIE_SECURE).toBe(true);
+      expect(value.WEB_ORIGIN).toBe('https://web.example.com,https://admin.example.com');
       expect(value.GCS_BUCKET).toBe('singruler-prod');
       expect(value.STORAGE_ENDPOINT).toBe('http://fake-gcs:4443');
       expect(value.STORAGE_PUBLIC_ENDPOINT).toBe('http://localhost:4443');
@@ -189,6 +198,9 @@ describe('validationSchema', () => {
       ['POSTGRES_HOST_PORT', 99999, '"POSTGRES_HOST_PORT" must be a valid port'],
       ['JWT_ACCESS_SECRET', 'short', '"JWT_ACCESS_SECRET" length must be at least'],
       ['JWT_REFRESH_TTL_DAYS', 0, '"JWT_REFRESH_TTL_DAYS" must be a positive number'],
+      ['COOKIE_SAMESITE', 'strict', '"COOKIE_SAMESITE" must be one of'],
+      ['WEB_ORIGIN', 'not-a-url', '"WEB_ORIGIN" must be a valid uri'],
+      ['WEB_ORIGIN', 'https://web.example.com/app', '"WEB_ORIGIN" must be a browser origin'],
       ['STORAGE_PROVIDER', 'filesystem', '"STORAGE_PROVIDER" must be'],
       ['STORAGE_ENDPOINT', 'not-a-url', '"STORAGE_ENDPOINT" must be a valid uri'],
       ['STORAGE_PUBLIC_ENDPOINT', 'not-a-url', '"STORAGE_PUBLIC_ENDPOINT" must be a valid uri'],
@@ -222,6 +234,8 @@ describe('validationSchema', () => {
       ['PROMETHEUS_ENABLED', 'false', false],
       ['DB_LOGGING', 'true', true],
       ['DB_LOGGING', 'false', false],
+      ['COOKIE_SECURE', 'true', true],
+      ['COOKIE_SECURE', 'false', false],
     ])('coerces %s = "%s" to %s', (key, input, expected) => {
       const { value, error } = validationSchema.validate({
         ...requiredValues,
@@ -230,6 +244,44 @@ describe('validationSchema', () => {
 
       expect(error).toBeUndefined();
       expect(value[key]).toBe(expected);
+    });
+  });
+
+  describe('cross-field validation', () => {
+    it('requires secure cookies when SameSite=None is configured', () => {
+      const { error } = validationSchema.validate({
+        ...requiredValues,
+        COOKIE_SAMESITE: 'none',
+        COOKIE_SECURE: false,
+      });
+
+      expect(error).toBeDefined();
+      expect(error!.details[0].message).toContain(
+        '"COOKIE_SECURE" must be true when "COOKIE_SAMESITE" is none',
+      );
+    });
+
+    it('defaults to secure refresh cookies in production', () => {
+      const { value, error } = validationSchema.validate({
+        ...requiredValues,
+        NODE_ENV: 'production',
+      });
+
+      expect(error).toBeUndefined();
+      expect(value.COOKIE_SECURE).toBe(true);
+    });
+
+    it('rejects insecure refresh cookies in production', () => {
+      const { error } = validationSchema.validate({
+        ...requiredValues,
+        COOKIE_SECURE: false,
+        NODE_ENV: 'production',
+      });
+
+      expect(error).toBeDefined();
+      expect(error!.details[0].message).toContain(
+        '"COOKIE_SECURE" must be true when "NODE_ENV" is production',
+      );
     });
   });
 });

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -17,14 +18,17 @@ interface HeaderResponse {
 
 interface AuthSession {
   accessToken: string;
+  userId: string;
 }
 
-const analysisStream = process.env.ANALYSIS_STREAM ?? 'analysis:jobs';
-const analysisGroup = process.env.ANALYSIS_GROUP ?? 'audio-workers';
+const analysisStream = process.env.ANALYSIS_STREAM ?? `analysis:jobs:e2e:${process.pid}`;
+const analysisGroup = process.env.ANALYSIS_GROUP ?? `audio-workers-e2e-${process.pid}`;
+process.env.ANALYSIS_STREAM = analysisStream;
+process.env.ANALYSIS_GROUP = analysisGroup;
 const fakeGcsEndpoint = process.env.STORAGE_PUBLIC_ENDPOINT ?? 'http://localhost:4443';
 const fakeGcsBucket = process.env.GCS_BUCKET ?? 'singruler-test';
 
-jest.setTimeout(30_000);
+jest.setTimeout(90_000);
 
 function getRefreshCookiePair(response: HeaderResponse): string {
   const setCookie = response.headers['set-cookie'];
@@ -84,6 +88,7 @@ function runWorkerOnce(): Promise<{ code: number | null; output: string }> {
       STORAGE_ENDPOINT: fakeGcsEndpoint,
       STORAGE_PUBLIC_ENDPOINT: fakeGcsEndpoint,
       WORKER_BLOCK_MS: '15000',
+      WORKER_METRICS_PORT: '0',
       WORKER_ONCE: 'true',
     },
   });
@@ -100,7 +105,7 @@ function runWorkerOnce(): Promise<{ code: number | null; output: string }> {
     const timeout = setTimeout(() => {
       worker.kill('SIGTERM');
       reject(new Error(`worker-audio timed out. Output:\n${output}`));
-    }, 20_000);
+    }, 75_000);
 
     worker.on('error', (error) => {
       clearTimeout(timeout);
@@ -158,7 +163,7 @@ describe('AppController (e2e)', () => {
     dataSource = app.get(DataSource);
     await dataSource.runMigrations();
     await dataSource.query(
-      'TRUNCATE TABLE session_metrics, sessions, auth_events, token_families, users RESTART IDENTITY CASCADE',
+      'TRUNCATE TABLE weakness_flags, session_metrics, sessions, auth_events, token_families, users RESTART IDENTITY CASCADE',
     );
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
@@ -179,7 +184,73 @@ describe('AppController (e2e)', () => {
 
     return {
       accessToken: loginResponse.body.data.accessToken as string,
+      userId: loginResponse.body.data.user.id as string,
     };
+  }
+
+  async function seedAnalyzedSession(values: {
+    analyzerVersion?: string;
+    createdAt: Date;
+    durationS?: number;
+    dynamicRangeSource?: { f0MaxHz: number; f0MinHz: number };
+    longestSustainS?: number;
+    pitchStabilityCents?: number;
+    userId: string;
+    voicedFrameCount?: number;
+    voicedRatio?: number;
+  }): Promise<string> {
+    const sessionId = randomUUID();
+    const metricId = randomUUID();
+    const f0MinHz = values.dynamicRangeSource?.f0MinHz ?? 430;
+    const f0MaxHz = values.dynamicRangeSource?.f0MaxHz ?? 450;
+
+    await dataSource.query(
+      `
+        INSERT INTO sessions (
+          id, user_id, object_key, original_filename, content_type, status, created_at, updated_at
+        )
+        VALUES ($1, $2, $3, 'seed.wav', 'audio/wav', 'analyzed', $4, $4)
+      `,
+      [
+        sessionId,
+        values.userId,
+        `users/${values.userId}/sessions/${sessionId}/seed.wav`,
+        values.createdAt,
+      ],
+    );
+    await dataSource.query(
+      `
+        INSERT INTO session_metrics (
+          id,
+          session_id,
+          duration_s,
+          voiced_ratio,
+          pitch_stability_cents,
+          f0_min_hz,
+          f0_max_hz,
+          longest_sustain_s,
+          voiced_frame_count,
+          analyzer_version,
+          created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `,
+      [
+        metricId,
+        sessionId,
+        values.durationS ?? 3,
+        values.voicedRatio ?? 0.95,
+        values.pitchStabilityCents ?? 1,
+        f0MinHz,
+        f0MaxHz,
+        values.longestSustainS ?? 2.5,
+        values.voicedFrameCount ?? 120,
+        values.analyzerVersion ?? 'pyin-1',
+        values.createdAt,
+      ],
+    );
+
+    return sessionId;
   }
 
   async function ensureAnalysisGroup(): Promise<void> {
@@ -210,6 +281,17 @@ describe('AppController (e2e)', () => {
     expect(response.text).toContain('app_health_check_status{indicator="database"}');
   });
 
+  it('responds to credentialed CORS preflight for the configured web origin', async () => {
+    const response = await request(baseUrl)
+      .options('/v1/auth/refresh')
+      .set('Origin', 'http://localhost:3002')
+      .set('Access-Control-Request-Method', 'POST')
+      .expect(204);
+
+    expect(response.headers['access-control-allow-origin']).toBe('http://localhost:3002');
+    expect(response.headers['access-control-allow-credentials']).toBe('true');
+  });
+
   it('registers, logs in, reads /v1/me, refreshes, detects old refresh reuse, and logs out', async () => {
     const agent = request.agent(baseUrl);
     const email = `e2e-${Date.now()}@example.com`;
@@ -230,9 +312,27 @@ describe('AppController (e2e)', () => {
       message: 'ok',
     });
 
+    const crossSiteLoginResponse = await request(baseUrl)
+      .post('/v1/auth/login')
+      .set('Origin', 'https://evil.example.com')
+      .send({ email, password })
+      .expect(403);
+
+    expect(crossSiteLoginResponse.body).toMatchObject({
+      code: 403,
+      data: null,
+    });
+
     const loginResponse = await agent.post('/v1/auth/login').send({ email, password }).expect(200);
     const firstRefreshCookie = getRefreshCookiePair(loginResponse);
     const accessToken = loginResponse.body.data.accessToken as string;
+    const loginSetCookie = loginResponse.headers['set-cookie'];
+    const loginCookies = Array.isArray(loginSetCookie)
+      ? loginSetCookie
+      : loginSetCookie === undefined
+        ? []
+        : [loginSetCookie];
+    const refreshCookie = loginCookies.find((cookie) => cookie.startsWith('rt='));
 
     expect(loginResponse.body).toMatchObject({
       code: 200,
@@ -244,6 +344,20 @@ describe('AppController (e2e)', () => {
       message: 'ok',
     });
     expect(typeof accessToken).toBe('string');
+    expect(refreshCookie).toContain('HttpOnly');
+    expect(refreshCookie).toContain('SameSite=Lax');
+    expect(refreshCookie).not.toContain('Secure');
+
+    const crossSiteRefreshResponse = await request(baseUrl)
+      .post('/v1/auth/refresh')
+      .set('Cookie', firstRefreshCookie)
+      .set('Origin', 'https://evil.example.com')
+      .expect(403);
+
+    expect(crossSiteRefreshResponse.body).toMatchObject({
+      code: 403,
+      data: null,
+    });
 
     const meResponse = await request(baseUrl)
       .get('/v1/me')
@@ -295,6 +409,100 @@ describe('AppController (e2e)', () => {
     });
   });
 
+  it('lists owned sessions and returns owner-isolated trends with analyzer versions', async () => {
+    const owner = await registerAndLogin('trend-owner');
+    const otherWithSession = await registerAndLogin('trend-other-with-session');
+    const emptyOther = await registerAndLogin('trend-empty-other');
+    const olderSessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-1',
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      pitchStabilityCents: 2.5,
+      userId: owner.userId,
+    });
+    const newerSessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-2',
+      createdAt: new Date('2026-01-02T00:00:00.000Z'),
+      pitchStabilityCents: 1.25,
+      userId: owner.userId,
+    });
+    const otherSessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-1',
+      createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      pitchStabilityCents: 99,
+      userId: otherWithSession.userId,
+    });
+
+    const sessionsResponse = await request(baseUrl)
+      .get('/v1/sessions')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+
+    expect(sessionsResponse.body).toMatchObject({
+      code: 200,
+      data: expect.any(Array),
+      message: 'ok',
+    });
+    const listedSessionIds = (sessionsResponse.body.data as Array<{ id: string }>).map(
+      (session) => session.id,
+    );
+    expect(listedSessionIds).toEqual([newerSessionId, olderSessionId]);
+    expect(listedSessionIds).not.toContain(otherSessionId);
+    expect(sessionsResponse.body.data[0].metric.analyzerVersion).toBe('pyin-2');
+
+    const trendsResponse = await request(baseUrl)
+      .get('/v1/trends?metric=pitch_stability_cents')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+
+    expect(trendsResponse.body).toMatchObject({
+      code: 200,
+      data: {
+        metric: 'pitch_stability_cents',
+        points: [
+          {
+            analyzerVersion: 'pyin-1',
+            sessionId: olderSessionId,
+            value: 2.5,
+          },
+          {
+            analyzerVersion: 'pyin-2',
+            sessionId: newerSessionId,
+            value: 1.25,
+          },
+        ],
+        versions: ['pyin-1', 'pyin-2'],
+      },
+      message: 'ok',
+    });
+    expect(trendsResponse.body.data.points[0].recordedAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(trendsResponse.body.data.points[1].recordedAt).toBe('2026-01-02T00:00:00.000Z');
+
+    const otherTrendsResponse = await request(baseUrl)
+      .get('/v1/trends?metric=pitch_stability_cents')
+      .set('Authorization', `Bearer ${emptyOther.accessToken}`)
+      .expect(200);
+
+    expect(otherTrendsResponse.body).toMatchObject({
+      code: 200,
+      data: {
+        metric: 'pitch_stability_cents',
+        points: [],
+        versions: [],
+      },
+      message: 'ok',
+    });
+
+    const invalidMetricResponse = await request(baseUrl)
+      .get('/v1/trends?metric=nope')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(400);
+
+    expect(invalidMetricResponse.body).toMatchObject({
+      code: 400,
+      data: null,
+    });
+  });
+
   it('uploads through a signed URL, enqueues analysis, worker stores metrics, and enforces ownership', async () => {
     await redis.del(analysisStream);
     await ensureAnalysisGroup();
@@ -319,7 +527,7 @@ describe('AppController (e2e)', () => {
 
     const sessionId = uploadUrlResponse.body.data.sessionId as string;
     const uploadUrl = uploadUrlResponse.body.data.uploadUrl as string;
-    const wavBuffer = createSineWavBuffer();
+    const wavBuffer = createSineWavBuffer(3);
     const uploadBody = wavBuffer.buffer.slice(
       wavBuffer.byteOffset,
       wavBuffer.byteOffset + wavBuffer.byteLength,
@@ -346,6 +554,7 @@ describe('AppController (e2e)', () => {
       data: {
         id: sessionId,
         status: 'uploaded',
+        weaknessFlags: [],
       },
       message: 'ok',
     });
@@ -368,15 +577,42 @@ describe('AppController (e2e)', () => {
       data: {
         id: sessionId,
         metric: {
+          analyzerVersion: 'pyin-1',
           durationS: expect.any(Number),
+          dynamicRangeSt: expect.any(Number),
+          f0MaxHz: expect.any(Number),
+          f0MinHz: expect.any(Number),
+          longestSustainS: expect.any(Number),
+          pitchStabilityCents: expect.any(Number),
+          voicedFrameCount: expect.any(Number),
           voicedRatio: expect.any(Number),
         },
         status: 'analyzed',
       },
       message: 'ok',
     });
-    expect(getResponse.body.data.metric.durationS).toBeCloseTo(1, 1);
+    expect(getResponse.body.data.metric.durationS).toBeCloseTo(3, 1);
     expect(getResponse.body.data.metric.voicedRatio).toBeGreaterThanOrEqual(0.98);
+    expect(Math.abs(getResponse.body.data.metric.f0MinHz - 440)).toBeLessThanOrEqual(5);
+    expect(Math.abs(getResponse.body.data.metric.f0MaxHz - 440)).toBeLessThanOrEqual(5);
+    expect(getResponse.body.data.metric.pitchStabilityCents).toBeLessThanOrEqual(5);
+    expect(getResponse.body.data.metric.longestSustainS).toBeGreaterThanOrEqual(2.9);
+    expect(getResponse.body.data.metric.longestSustainS).toBeLessThanOrEqual(3);
+    expect(getResponse.body.data.metric.dynamicRangeSt).toBeLessThanOrEqual(1);
+    expect(getResponse.body.data.metric.voicedFrameCount).toBeGreaterThan(0);
+    expect(Array.isArray(getResponse.body.data.weaknessFlags)).toBe(true);
+    expect(getResponse.body.data.weaknessFlags).toHaveLength(1);
+    expect(getResponse.body.data.weaknessFlags[0]).toMatchObject({
+      evidence: {
+        analyzer_version: 'pyin-1',
+        comparator: '<',
+        metric: 'dynamic_range_st',
+        threshold: 4,
+      },
+      severity: 'warning',
+      tag: 'narrow_range',
+    });
+    expect(getResponse.body.data.weaknessFlags[0].evidence.observed).toBeLessThan(4);
 
     const otherUserResponse = await request(baseUrl)
       .get(`/v1/sessions/${sessionId}`)

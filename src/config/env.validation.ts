@@ -1,5 +1,7 @@
 import * as Joi from 'joi';
 
+const cookieSecureSchema = Joi.boolean().truthy('true').falsy('false');
+
 export const validationSchema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'production', 'test').default('development'),
   APP_NAME: Joi.string().default('barebones'),
@@ -51,6 +53,36 @@ export const validationSchema = Joi.object({
   JWT_ACCESS_TTL: Joi.string().default('900s'),
   JWT_REFRESH_TTL_DAYS: Joi.number().integer().positive().default(14),
   REFRESH_COOKIE_NAME: Joi.string().default('rt'),
+  COOKIE_SAMESITE: Joi.string().valid('lax', 'none').default('lax'),
+  COOKIE_SECURE: cookieSecureSchema.when('NODE_ENV', {
+    is: 'production',
+    otherwise: cookieSecureSchema.default(false),
+    then: cookieSecureSchema.default(true),
+  }),
+  WEB_ORIGIN: Joi.string()
+    .custom((value: string, helpers: Joi.CustomHelpers) => {
+      for (const origin of value.split(',')) {
+        const trimmed = origin.trim();
+        const { error } = Joi.string()
+          .uri({ scheme: ['http', 'https'] })
+          .validate(trimmed);
+
+        if (error !== undefined) {
+          return helpers.error('string.uri');
+        }
+
+        const parsed = new URL(trimmed);
+        const hasPathOrQuery =
+          parsed.pathname !== '/' || parsed.search.length > 0 || parsed.hash.length > 0;
+
+        if (hasPathOrQuery || parsed.origin !== trimmed.replace(/\/$/, '')) {
+          return helpers.message({ custom: '"WEB_ORIGIN" must be a browser origin without path' });
+        }
+      }
+
+      return value;
+    })
+    .default('http://localhost:3002'),
   GCS_BUCKET: Joi.string().default('singruler-local'),
   GCS_PROJECT_ID: Joi.string().default('singruler-local'),
   STORAGE_PROVIDER: Joi.string().valid('gcs').default('gcs'),
@@ -69,4 +101,18 @@ export const validationSchema = Joi.object({
   GRAFANA_HOST_PORT: Joi.number().port().default(3001),
   GRAFANA_ADMIN_USER: Joi.string(),
   GRAFANA_ADMIN_PASSWORD: Joi.string(),
+}).custom((value: Record<string, unknown>, helpers: Joi.CustomHelpers) => {
+  if (value.NODE_ENV === 'production' && value.COOKIE_SECURE !== true) {
+    return helpers.message({
+      custom: '"COOKIE_SECURE" must be true when "NODE_ENV" is production',
+    });
+  }
+
+  if (value.COOKIE_SAMESITE === 'none' && value.COOKIE_SECURE !== true) {
+    return helpers.message({
+      custom: '"COOKIE_SECURE" must be true when "COOKIE_SAMESITE" is none',
+    });
+  }
+
+  return value;
 });

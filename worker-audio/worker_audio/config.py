@@ -3,6 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 
+ANALYZER_VERSION = "pyin-1"
+CANONICAL_SR = 16_000
+FRAME_MS = 128
+HOP_MS = 16
+FMIN_HZ = 65.0
+FMAX_HZ = 1047.0
+MIN_VOICED_FRAMES = 3
+
 
 @dataclass(frozen=True)
 class WorkerConfig:
@@ -17,6 +25,7 @@ class WorkerConfig:
     storage_public_endpoint: str | None
     worker_once: bool
     block_ms: int
+    metrics_port: int
 
 
 def _optional_env(name: str) -> str | None:
@@ -46,4 +55,5 @@ def load_config() -> WorkerConfig:
         storage_public_endpoint=_optional_env("STORAGE_PUBLIC_ENDPOINT"),
         worker_once=_bool_env("WORKER_ONCE"),
         block_ms=int(os.getenv("WORKER_BLOCK_MS", "5000")),
+        metrics_port=int(os.getenv("WORKER_METRICS_PORT", "8001")),
     )

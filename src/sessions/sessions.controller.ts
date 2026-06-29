@@ -32,6 +32,11 @@ export class SessionsController {
     return this.sessionsService.confirmUploaded(user.userId, dto.sessionId);
   }
 
+  @Get()
+  async listSessions(@CurrentUser() user: JwtPrincipal) {
+    return this.sessionsService.listOwned(user.userId);
+  }
+
   @Get(':id')
   async getSession(
     @CurrentUser() user: JwtPrincipal,

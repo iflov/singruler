@@ -5,12 +5,15 @@ import { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
 import { StorageModule } from '../storage/storage.module';
 import { Session } from './entities/session.entity';
 import { SessionMetric } from './entities/session-metric.entity';
+import { WeaknessFlag } from './entities/weakness-flag.entity';
 import { SessionsController } from './sessions.controller';
 import { SessionsService } from './sessions.service';
+import { TrendsController } from './trends.controller';
+import { TrendsService } from './trends.service';
 
 @Module({
-  controllers: [SessionsController],
-  imports: [TypeOrmModule.forFeature([Session, SessionMetric]), StorageModule],
-  providers: [SessionsService, SessionJobsProducer],
+  controllers: [SessionsController, TrendsController],
+  imports: [TypeOrmModule.forFeature([Session, SessionMetric, WeaknessFlag]), StorageModule],
+  providers: [SessionsService, TrendsService, SessionJobsProducer],
 })
 export class SessionsModule {}
