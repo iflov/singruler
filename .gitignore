@@ -2,6 +2,8 @@ node_modules
 dist
 coverage
 .venv-worker-audio
+.venv
+**/.venv/
 __pycache__
 *.pyc
 .env
@@ -12,6 +14,7 @@ yarn-error.log
 # Agents
 /.claude/
 /.omc/
+**/.omc/
 /.codex/
 /.omx/
 /.agents/
