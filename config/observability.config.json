@@ -2,7 +2,13 @@
   "prometheus": {
     "jobName": "app",
     "metricsPath": "/v1/system/metrics",
-    "scrapeTarget": "app:3000"
+    "scrapeTarget": "app:3000",
+    "additionalScrapeJobs": [
+      {
+        "jobName": "worker-audio",
+        "scrapeTarget": "worker-audio:8001"
+      }
+    ]
   },
   "grafana": {
     "excludedRoutes": ["/v1/system/metrics"]

@@ -3,6 +3,11 @@ import { join } from 'node:path';
 
 interface ObservabilityConfigShape {
   prometheus: {
+    additionalScrapeJobs: Array<{
+      jobName: string;
+      metricsPath?: string;
+      scrapeTarget: string;
+    }>;
     jobName: string;
     metricsPath: string;
     scrapeTarget: string;

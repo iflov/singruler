@@ -9,6 +9,11 @@ scrape_configs:
       - targets:
           - app:3000
 
+  - job_name: worker-audio
+    static_configs:
+      - targets:
+          - worker-audio:8001
+
   - job_name: prometheus
     static_configs:
       - targets:

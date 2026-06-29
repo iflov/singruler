@@ -54,10 +54,13 @@ services:
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-900s}
       JWT_REFRESH_TTL_DAYS: ${JWT_REFRESH_TTL_DAYS:-14}
       REFRESH_COOKIE_NAME: ${REFRESH_COOKIE_NAME:-rt}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3002}
+      COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       GCS_BUCKET: ${GCS_BUCKET:-singruler-local}
       GCS_PROJECT_ID: ${GCS_PROJECT_ID:-singruler-local}
       STORAGE_PROVIDER: ${STORAGE_PROVIDER:-gcs}
-      STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-http://fake-gcs-server:4443}
+      STORAGE_ENDPOINT: ${DOCKER_STORAGE_ENDPOINT:-http://fake-gcs-server:4443}
       STORAGE_PUBLIC_ENDPOINT: ${STORAGE_PUBLIC_ENDPOINT:-http://localhost:4443}
       SIGNED_URL_TTL_SEC: ${SIGNED_URL_TTL_SEC:-900}
       ANALYSIS_STREAM: ${ANALYSIS_STREAM:-analysis:jobs}
@@ -110,6 +113,32 @@ services:
     volumes:
       - ./infra/fake-gcs:/data
 
+  worker-audio:
+    build:
+      context: ./worker-audio
+      dockerfile: Dockerfile
+    container_name: worker-audio
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      fake-gcs-server:
+        condition: service_started
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PG_DSN: postgresql://${DB_USERNAME:-app}:${DB_PASSWORD:-app}@postgres:5432/${DB_DATABASE:-app}
+      ANALYSIS_STREAM: ${ANALYSIS_STREAM:-analysis:jobs}
+      ANALYSIS_GROUP: ${ANALYSIS_GROUP:-audio-workers}
+      GCS_BUCKET: ${GCS_BUCKET:-singruler-local}
+      GCS_PROJECT_ID: ${GCS_PROJECT_ID:-singruler-local}
+      STORAGE_ENDPOINT: ${DOCKER_STORAGE_ENDPOINT:-http://fake-gcs-server:4443}
+      STORAGE_PUBLIC_ENDPOINT: ${STORAGE_PUBLIC_ENDPOINT:-http://localhost:4443}
+      WORKER_METRICS_PORT: 8001
+    ports:
+      - '${WORKER_METRICS_HOST_PORT:-8001}:8001'
+
   loki:
     image: grafana/loki:3.4.6
     container_name: loki
@@ -124,6 +153,7 @@ services:
     restart: unless-stopped
     depends_on:
       - app
+      - worker-audio
     ports:
       - '${PROMETHEUS_HOST_PORT:-9090}:9090'
     volumes:

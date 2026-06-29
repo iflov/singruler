@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.6
+          ports:
+            - containerPort: 3000
+          volumeMounts:
+            - mountPath: /etc/grafana/provisioning/datasources
+              name: datasources
+            - mountPath: /etc/grafana/provisioning/dashboards
+              name: dashboard-provider
+            - mountPath: /etc/grafana/provisioning/dashboards/json
+              name: dashboard-json
+      volumes:
+        - configMap:
+            name: grafana-datasources
+          name: datasources
+        - configMap:
+            items:
+              - key: dashboards.yml
+                path: dashboards.yml
+            name: grafana-dashboards
+          name: dashboard-provider
+        - configMap:
+            items:
+              - key: audio-pipeline.json
+                path: audio-pipeline.json
+            name: grafana-dashboards
+          name: dashboard-json

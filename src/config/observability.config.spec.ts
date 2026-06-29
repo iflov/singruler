@@ -6,6 +6,12 @@ describe('observabilityConfig', () => {
     expect(observabilityConfig.prometheus.jobName).toBe('app');
     expect(observabilityConfig.prometheus.metricsPath).toBe('/v1/system/metrics');
     expect(observabilityConfig.prometheus.scrapeTarget).toBe('app:3000');
+    expect(observabilityConfig.prometheus.additionalScrapeJobs).toEqual([
+      {
+        jobName: 'worker-audio',
+        scrapeTarget: 'worker-audio:8001',
+      },
+    ]);
     expect(observabilityConfig.grafana.excludedRoutes).toEqual(['/v1/system/metrics']);
   });
 

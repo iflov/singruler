@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: observability
+data:
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - name: default
+        orgId: 1
+        folder: ''
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /etc/grafana/provisioning/dashboards/json
+          foldersFromFilesStructure: false
+  audio-pipeline.json: |
+    {
+      "annotations": { "list": [] },
+      "editable": true,
+      "id": null,
+      "panels": [
+        {
+          "id": 1,
+          "title": "Queue Length (analysis:jobs)",
+          "type": "timeseries",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "app_streams_queue_length{stream=\"analysis:jobs\"}" }],
+          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 0 }
+        },
+        {
+          "id": 2,
+          "title": "Pending (Unacked) Jobs",
+          "type": "timeseries",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "app_streams_queue_pending{stream=\"analysis:jobs\",group=\"audio-workers\"}" }],
+          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 0 }
+        },
+        {
+          "id": 3,
+          "title": "Job Throughput (rate/5m)",
+          "type": "timeseries",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "rate(worker_audio_jobs_processed_total[5m])" }],
+          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 7 }
+        },
+        {
+          "id": 4,
+          "title": "Job Failure Rate (rate/5m)",
+          "type": "timeseries",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "refId": "A", "expr": "rate(worker_audio_jobs_failed_total[5m])" }],
+          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 7 }
+        },
+        {
+          "id": 5,
+          "title": "Job Duration p50/p95",
+          "type": "timeseries",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            { "refId": "A", "expr": "histogram_quantile(0.5, rate(worker_audio_job_duration_seconds_bucket[5m]))" },
+            { "refId": "B", "expr": "histogram_quantile(0.95, rate(worker_audio_job_duration_seconds_bucket[5m]))" }
+          ],
+          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 14 }
+        },
+        {
+          "id": 6,
+          "title": "API Response Time p50/p95",
+          "type": "timeseries",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            { "refId": "A", "expr": "histogram_quantile(0.5, sum(rate(app_http_request_duration_seconds_bucket{job=\"api\"}[5m])) by (le))" },
+            { "refId": "B", "expr": "histogram_quantile(0.95, sum(rate(app_http_request_duration_seconds_bucket{job=\"api\"}[5m])) by (le))" }
+          ],
+          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 14 }
+        }
+      ],
+      "schemaVersion": 39,
+      "tags": ["audio", "redis-streams", "worker"],
+      "title": "Audio Pipeline",
+      "uid": "audio-pipeline",
+      "version": 1
+    }

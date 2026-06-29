@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { observabilityConfig } from '../src/config/observability.config';
 
 const DASHBOARD_FILES = [
+  'ops/grafana/provisioning/dashboards/json/audio-pipeline.json',
   'ops/grafana/provisioning/dashboards/json/bullmq-jobs.json',
   'ops/grafana/provisioning/dashboards/json/http-performance.json',
   'ops/grafana/provisioning/dashboards/json/infra-health.json',
@@ -40,6 +41,15 @@ function replaceMetricPrefixes(expression: string): string {
 }
 
 function renderPrometheusConfig(): string {
+  const additionalJobs = observabilityConfig.prometheus.additionalScrapeJobs.flatMap((job) => [
+    `  - job_name: ${job.jobName}`,
+    ...(job.metricsPath === undefined ? [] : [`    metrics_path: ${job.metricsPath}`]),
+    '    static_configs:',
+    '      - targets:',
+    `          - ${job.scrapeTarget}`,
+    '',
+  ]);
+
   return [
     'global:',
     '  scrape_interval: 15s',
@@ -52,6 +62,7 @@ function renderPrometheusConfig(): string {
     '      - targets:',
     `          - ${observabilityConfig.prometheus.scrapeTarget}`,
     '',
+    ...additionalJobs,
     '  - job_name: prometheus',
     '    static_configs:',
     '      - targets:',
