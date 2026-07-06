@@ -1,36 +1,36 @@
-%% SingRuler portfolio architecture diagram.
-%% Source of truth: docs/ARCHITECTURE.md and docs/adr/README.md.
-%% Render command, when mermaid-cli is available:
+%% SingRuler 포트폴리오 아키텍처 다이어그램.
+%% 정본: docs/ARCHITECTURE.md, docs/adr/README.md.
+%% 렌더 명령 (mermaid-cli가 있을 때):
 %% mmdc -i docs/portfolio/architecture-diagram.mmd -o docs/portfolio/architecture-diagram.png -b transparent
 
 flowchart TB
     %% ADR-011
-    FE["Next.js static SPA<br/>GCS hosting"]
+    FE["Next.js 정적 SPA<br/>GCS 호스팅"]
 
     %% ADR-006
-    GCS["GCS bucket<br/>audio objects, frontend, backups"]
+    GCS["GCS 버킷<br/>오디오 객체, 프론트엔드, 백업"]
 
     %% ADR-001
-    subgraph GKE["GKE Standard cluster"]
+    subgraph GKE["GKE Standard 클러스터"]
         %% ADR-002, ADR-007
-        API["NestJS API<br/>auth, upload, sessions, feedback API"]
+        API["NestJS API<br/>인증, 업로드, 세션, 피드백 API"]
 
         %% ADR-003, ADR-005
         RQ[("redis-queue<br/>analysis:jobs + feedback:jobs")]
 
         %% ADR-005, ADR-007
-        RS[("redis-session<br/>refresh tokens + cache")]
+        RS[("redis-session<br/>리프레시 토큰 + 캐시")]
 
         %% ADR-005, ADR-008
-        PG[("Postgres 16 + pgvector<br/>sessions, metrics, KB, feedback")]
+        PG[("Postgres 16 + pgvector<br/>세션, 지표, KB, 피드백")]
 
         %% ADR-001, ADR-004
-        subgraph SpotPool["Spot worker pool, phased"]
+        subgraph SpotPool["Spot 워커 풀 (단계적)"]
             %% ADR-003, ADR-004
             AW["worker-audio<br/>Python + librosa pYIN"]
 
             %% ADR-003, ADR-008
-            RW["worker-rag<br/>hybrid search + grounded generation"]
+            RW["worker-rag<br/>하이브리드 검색 + 근거 생성"]
         end
 
         %% ADR-009
@@ -44,28 +44,28 @@ flowchart TB
     Vertex["Vertex AI<br/>Gemini Flash"]
 
     %% ADR-002, ADR-007, ADR-011
-    FE -->|"REST + httpOnly refresh cookie"| API
+    FE -->|"REST + httpOnly 리프레시 쿠키"| API
 
     %% ADR-006, ADR-011
     FE -->|"Signed URL PUT/GET"| GCS
 
     %% ADR-006
-    API -->|"issue signed URL"| GCS
+    API -->|"Signed URL 발급"| GCS
 
     %% ADR-003
     API -->|"XADD analysis:jobs / feedback:jobs"| RQ
 
     %% ADR-005, ADR-007
-    API -->|"token validation + cache"| RS
+    API -->|"토큰 검증 + 캐시"| RS
 
     %% ADR-005, ADR-007, ADR-008
-    API -->|"owned sessions, metrics, feedback"| PG
+    API -->|"소유 세션, 지표, 피드백"| PG
 
     %% ADR-003, ADR-004
     RQ -->|"XREADGROUP analysis:jobs"| AW
 
     %% ADR-006
-    AW -->|"download uploaded audio"| GCS
+    AW -->|"업로드된 오디오 다운로드"| GCS
 
     %% ADR-004, ADR-005
     AW -->|"session_metrics + weakness_flags"| PG
@@ -74,16 +74,16 @@ flowchart TB
     RQ -->|"XREADGROUP feedback:jobs"| RW
 
     %% ADR-005, ADR-008
-    RW -->|"KB chunks, flags, feedback rows"| PG
+    RW -->|"KB 청크, 플래그, 피드백 행"| PG
 
     %% ADR-008
-    RW -->|"embed query / KB"| OpenAI
+    RW -->|"쿼리/KB 임베딩"| OpenAI
 
     %% ADR-008
-    RW -->|"generate JSON feedback"| Vertex
+    RW -->|"JSON 피드백 생성"| Vertex
 
     %% ADR-009
-    API -.->|"metrics/logs"| OBS
+    API -.->|"지표/로그"| OBS
 
     %% ADR-009
-    AW -.->|"worker metrics"| OBS
+    AW -.->|"워커 지표"| OBS
