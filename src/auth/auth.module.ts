@@ -8,10 +8,14 @@ import type { SignOptions } from 'jsonwebtoken';
 import { RedisModule } from '../infra/redis/redis.module';
 import { AuthController, MeController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { AuthCookieService } from './auth-cookie.service';
 import { AuthEvent } from './entities/auth-event.entity';
 import { TokenFamily } from './entities/token-family.entity';
 import { User } from './entities/user.entity';
 import { PasswordService } from './password.service';
+import { AuthEventRepository } from './repository/auth-event.repository';
+import { TokenFamilyRepository } from './repository/token-family.repository';
+import { UserRepository } from './repository/user.repository';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { TokenService } from './token.service';
 
@@ -37,7 +41,16 @@ import { TokenService } from './token.service';
       },
     }),
   ],
-  providers: [AuthService, PasswordService, TokenService, JwtStrategy],
+  providers: [
+    AuthService,
+    AuthCookieService,
+    AuthEventRepository,
+    PasswordService,
+    TokenFamilyRepository,
+    TokenService,
+    UserRepository,
+    JwtStrategy,
+  ],
   exports: [AuthService],
 })
 export class AuthModule {}

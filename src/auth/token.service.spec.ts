@@ -6,6 +6,8 @@ import type { Repository } from 'typeorm';
 import type { RedisService } from '../infra/redis/redis.service';
 import type { AuthEvent } from './entities/auth-event.entity';
 import type { TokenFamily } from './entities/token-family.entity';
+import { AuthEventRepository } from './repository/auth-event.repository';
+import { TokenFamilyRepository } from './repository/token-family.repository';
 import { TokenService } from './token.service';
 
 class FakeSessionRedis {
@@ -106,12 +108,18 @@ function createService() {
     signAsync: jest.fn().mockResolvedValue('access-token'),
   } as Pick<JwtService, 'signAsync'>;
   const redis = new FakeSessionRedis();
+  const tokenFamilyRepository = new TokenFamilyRepository(
+    tokenFamilies as unknown as Repository<TokenFamily>,
+  );
+  const authEventRepository = new AuthEventRepository(
+    authEvents as unknown as Repository<AuthEvent>,
+  );
   const service = new TokenService(
     jwtService as JwtService,
     createConfigService(),
     redis as unknown as RedisService,
-    tokenFamilies as unknown as Repository<TokenFamily>,
-    authEvents as unknown as Repository<AuthEvent>,
+    tokenFamilyRepository,
+    authEventRepository,
   );
 
   return { authEvents, family, redis, service, tokenFamilies };

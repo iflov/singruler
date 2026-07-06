@@ -3,14 +3,13 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { InjectRepository } from '@nestjs/typeorm';
-import type { Repository } from 'typeorm';
 
 import { SESSION_REDIS } from '../infra/redis/redis.constants';
 import { RedisService } from '../infra/redis/redis.service';
-import { AuthEvent } from './entities/auth-event.entity';
 import { TokenFamily } from './entities/token-family.entity';
 import { User } from './entities/user.entity';
+import { AuthEventRepository } from './repository/auth-event.repository';
+import { TokenFamilyRepository } from './repository/token-family.repository';
 
 interface RefreshTokenRecord {
   exp: number;
@@ -48,18 +47,12 @@ export class TokenService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     @Inject(SESSION_REDIS) private readonly sessionRedis: RedisService,
-    @InjectRepository(TokenFamily)
-    private readonly tokenFamilies: Repository<TokenFamily>,
-    @InjectRepository(AuthEvent)
-    private readonly authEvents: Repository<AuthEvent>,
+    private readonly tokenFamilies: TokenFamilyRepository,
+    private readonly authEvents: AuthEventRepository,
   ) {}
 
   async createFamily(userId: string): Promise<TokenFamily> {
-    return this.tokenFamilies.save(
-      this.tokenFamilies.create({
-        userId,
-      }),
-    );
+    return this.tokenFamilies.createForUser(userId);
   }
 
   async issueAccess(user: Pick<User, 'email' | 'id'>): Promise<string> {
@@ -121,7 +114,7 @@ export class TokenService {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    const family = await this.tokenFamilies.findOne({ where: { id: record.familyId } });
+    const family = await this.tokenFamilies.findById(record.familyId);
 
     if (family === null || family.revokedAt !== null) {
       throw new UnauthorizedException('Invalid refresh token');
@@ -144,27 +137,23 @@ export class TokenService {
   }
 
   async revokeFamily(familyId: string, reason: string): Promise<void> {
-    const family = await this.tokenFamilies.findOne({ where: { id: familyId } });
+    const family = await this.tokenFamilies.findById(familyId);
 
     if (family === null) {
       return;
     }
 
     if (family.revokedAt === null) {
-      family.revokedAt = new Date();
-      family.revokeReason = reason;
-      await this.tokenFamilies.save(family);
+      await this.tokenFamilies.markRevoked(family, reason);
     }
 
-    await this.authEvents.insert(
-      this.authEvents.create({
-        familyId,
-        ip: null,
-        type: 'revoke',
-        userAgent: null,
-        userId: family.userId,
-      }),
-    );
+    await this.authEvents.record({
+      familyId,
+      ip: null,
+      type: 'revoke',
+      userAgent: null,
+      userId: family.userId,
+    });
 
     await this.deleteFamilyRefreshTokens(familyId);
   }
@@ -224,19 +213,13 @@ export class TokenService {
   }
 
   private async recordRotateEvent(userId: string, familyId: string): Promise<void> {
-    try {
-      await this.authEvents.insert(
-        this.authEvents.create({
-          familyId,
-          ip: null,
-          type: 'rotate',
-          userAgent: null,
-          userId,
-        }),
-      );
-    } catch (error) {
-      this.logger.warn({ err: error, familyId, userId }, 'Failed to write rotate auth event');
-    }
+    await this.authEvents.recordBestEffort({
+      familyId,
+      ip: null,
+      type: 'rotate',
+      userAgent: null,
+      userId,
+    });
   }
 
   private parseRefreshToken(rawRefresh: string): ParsedRefreshToken {

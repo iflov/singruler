@@ -1,22 +1,19 @@
-import { ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import type { Repository } from 'typeorm';
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 
 import type { AuthRequestContext, AuthTokenResponse, AuthUserResponse } from './auth.types';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
-import { AuthEvent } from './entities/auth-event.entity';
 import { User } from './entities/user.entity';
 import { PasswordService } from './password.service';
+import { AuthEventRepository } from './repository/auth-event.repository';
+import { UserRepository } from './repository/user.repository';
 import { TokenService } from './token.service';
 
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
-
   constructor(
-    @InjectRepository(User) private readonly users: Repository<User>,
-    @InjectRepository(AuthEvent) private readonly authEvents: Repository<AuthEvent>,
+    private readonly users: UserRepository,
+    private readonly authEvents: AuthEventRepository,
     private readonly passwordService: PasswordService,
     private readonly tokenService: TokenService,
   ) {}
@@ -26,22 +23,17 @@ export class AuthService {
     context: AuthRequestContext = { ip: null, userAgent: null },
   ): Promise<{ user: AuthUserResponse }> {
     const email = this.normalizeEmail(dto.email);
-    const existing = await this.users.findOne({ where: { email } });
+    const existing = await this.users.findByEmail(email);
 
     if (existing !== null) {
       throw new ConflictException('Email already registered');
     }
 
     const passwordHash = await this.passwordService.hash(dto.password);
-    const user = await this.users.save(
-      this.users.create({
-        email,
-        passwordHash,
-      }),
-    );
+    const user = await this.users.save(this.users.createWithPasswordHash(email, passwordHash));
     const family = await this.tokenService.createFamily(user.id);
 
-    await this.recordAuthEventBestEffort({
+    await this.authEvents.recordBestEffort({
       familyId: family.id,
       ip: context.ip,
       type: 'register',
@@ -59,7 +51,7 @@ export class AuthService {
     context: AuthRequestContext = { ip: null, userAgent: null },
   ): Promise<AuthTokenResponse> {
     const email = this.normalizeEmail(dto.email);
-    const user = await this.users.findOne({ where: { email } });
+    const user = await this.users.findByEmail(email);
 
     if (user === null || user.passwordHash === null) {
       throw new UnauthorizedException('Invalid email or password');
@@ -77,7 +69,7 @@ export class AuthService {
       this.tokenService.issueRefresh(user.id, family.id),
     ]);
 
-    await this.recordAuthEventBestEffort({
+    await this.authEvents.recordBestEffort({
       familyId: family.id,
       ip: context.ip,
       type: 'login',
@@ -95,7 +87,7 @@ export class AuthService {
 
   async refresh(rawRefresh: string): Promise<AuthTokenResponse> {
     const rotated = await this.tokenService.rotate(rawRefresh);
-    const user = await this.users.findOne({ where: { id: rotated.userId } });
+    const user = await this.users.findById(rotated.userId);
 
     if (user === null) {
       throw new UnauthorizedException('Invalid refresh token');
@@ -120,7 +112,7 @@ export class AuthService {
   }
 
   async me(userId: string): Promise<{ user: AuthUserResponse }> {
-    const user = await this.users.findOne({ where: { id: userId } });
+    const user = await this.users.findById(userId);
 
     if (user === null) {
       throw new UnauthorizedException('Invalid access token');
@@ -129,31 +121,6 @@ export class AuthService {
     return {
       user: this.toUserResponse(user),
     };
-  }
-
-  private async recordAuthEventBestEffort(values: {
-    familyId: string;
-    ip: string | null;
-    type: 'login' | 'register';
-    userAgent: string | null;
-    userId: string;
-  }): Promise<void> {
-    try {
-      await this.authEvents.insert(
-        this.authEvents.create({
-          familyId: values.familyId,
-          ip: values.ip,
-          type: values.type,
-          userAgent: values.userAgent,
-          userId: values.userId,
-        }),
-      );
-    } catch (error) {
-      this.logger.warn(
-        { err: error, type: values.type, userId: values.userId },
-        'Auth audit write failed',
-      );
-    }
   }
 
   private normalizeEmail(email: string): string {
