@@ -43,6 +43,8 @@ export const validationSchema = Joi.object({
   LOKI_HOST_PORT: Joi.number().port().default(3100),
   THROTTLE_TTL: Joi.number().integer().positive().default(60_000),
   THROTTLE_LIMIT: Joi.number().integer().positive().default(100),
+  THROTTLE_TTL_UPLOAD: Joi.number().integer().positive().default(60_000),
+  THROTTLE_LIMIT_UPLOAD: Joi.number().integer().positive().default(10),
   HEALTH_MEMORY_HEAP_THRESHOLD: Joi.number().integer().positive().default(536_870_912),
   REDIS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
   REDIS_HOST: Joi.string().hostname().default('localhost'),

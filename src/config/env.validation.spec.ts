@@ -24,6 +24,8 @@ describe('validationSchema', () => {
       expect(value.LOKI_HOST_PORT).toBe(3100);
       expect(value.THROTTLE_TTL).toBe(60_000);
       expect(value.THROTTLE_LIMIT).toBe(100);
+      expect(value.THROTTLE_TTL_UPLOAD).toBe(60_000);
+      expect(value.THROTTLE_LIMIT_UPLOAD).toBe(10);
       expect(value.HEALTH_MEMORY_HEAP_THRESHOLD).toBe(536_870_912);
       expect(value.REDIS_ENABLED).toBe(true);
       expect(value.REDIS_HOST).toBe('localhost');
@@ -108,6 +110,8 @@ describe('validationSchema', () => {
         LOKI_HOST_PORT: 3101,
         THROTTLE_TTL: 30_000,
         THROTTLE_LIMIT: 50,
+        THROTTLE_TTL_UPLOAD: 10_000,
+        THROTTLE_LIMIT_UPLOAD: 5,
         HEALTH_MEMORY_HEAP_THRESHOLD: 1_073_741_824,
         REDIS_ENABLED: false,
         REDIS_HOST: 'redis.example.com',
@@ -171,6 +175,8 @@ describe('validationSchema', () => {
       expect(error).toBeUndefined();
       expect(value.NODE_ENV).toBe('production');
       expect(value.APP_PORT).toBe(8080);
+      expect(value.THROTTLE_TTL_UPLOAD).toBe(10_000);
+      expect(value.THROTTLE_LIMIT_UPLOAD).toBe(5);
       expect(value.DB_TYPE).toBe('sqljs');
       expect(value.REDIS_DB).toBe(2);
       expect(value.SESSION_REDIS_KEY_PREFIX).toBe('auth:');
@@ -219,6 +225,8 @@ describe('validationSchema', () => {
       ['THROTTLE_TTL', -1, '"THROTTLE_TTL" must be a positive number'],
       ['THROTTLE_TTL', 3.5, '"THROTTLE_TTL" must be an integer'],
       ['THROTTLE_LIMIT', 0, '"THROTTLE_LIMIT" must be a positive number'],
+      ['THROTTLE_TTL_UPLOAD', 0, '"THROTTLE_TTL_UPLOAD" must be a positive number'],
+      ['THROTTLE_LIMIT_UPLOAD', 0, '"THROTTLE_LIMIT_UPLOAD" must be a positive number'],
       [
         'HEALTH_MEMORY_HEAP_THRESHOLD',
         -100,

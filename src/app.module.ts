@@ -1,6 +1,6 @@
 import { BullModule } from '@nestjs/bullmq';
 import { CacheModule } from '@nestjs/cache-manager';
-import { Module } from '@nestjs/common';
+import { type ExecutionContext, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -19,11 +19,43 @@ import { HealthModule } from './health/health.module';
 import { MetricsModule } from './infra/metrics/metrics.module';
 import { QueueModule } from './infra/queue/queue.module';
 import { RedisModule } from './infra/redis/redis.module';
+import { ThrottleModule } from './infra/throttle/throttle.module';
+import { ThrottleRedisStorage } from './infra/throttle/throttle-redis.storage';
 import { SessionsModule } from './sessions/sessions.module';
 
 const redisEnabled = isFeatureEnabled(process.env.REDIS_ENABLED);
 const bullmqEnabled = isFeatureEnabled(process.env.BULLMQ_ENABLED);
 const metricsEnabled = isFeatureEnabled(process.env.PROMETHEUS_ENABLED);
+
+interface ThrottleRequest {
+  ip?: string;
+  method?: string;
+  originalUrl?: string;
+  socket?: {
+    remoteAddress?: string;
+  };
+  url?: string;
+  user?: {
+    userId?: string;
+  };
+}
+
+function getThrottleTracker(request: ThrottleRequest): string {
+  return (
+    request.user?.userId ??
+    request.ip ??
+    request.socket?.remoteAddress ??
+    request.originalUrl ??
+    'unknown'
+  );
+}
+
+function isUploadUrlRequest(context: ExecutionContext): boolean {
+  const request = context.switchToHttp().getRequest<ThrottleRequest>();
+  const path = (request.originalUrl ?? request.url ?? '').split('?')[0];
+
+  return request.method === 'POST' && path === '/v1/sessions/upload-url';
+}
 
 @Module({
   imports: [
@@ -47,12 +79,22 @@ const metricsEnabled = isFeatureEnabled(process.env.PROMETHEUS_ENABLED);
       useFactory: (configService: ConfigService) => buildCacheOptions(configService),
     }),
     ThrottlerModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (configService: ConfigService) => ({
+      imports: [ThrottleModule],
+      inject: [ConfigService, ThrottleRedisStorage],
+      useFactory: (configService: ConfigService, storage: ThrottleRedisStorage) => ({
+        getTracker: (request) => getThrottleTracker(request as ThrottleRequest),
+        storage,
         throttlers: [
           {
+            name: 'default',
             limit: configService.get<number>('THROTTLE_LIMIT') ?? 100,
             ttl: configService.get<number>('THROTTLE_TTL') ?? 60_000,
+          },
+          {
+            name: 'upload',
+            limit: configService.get<number>('THROTTLE_LIMIT_UPLOAD') ?? 10,
+            skipIf: (context) => !isUploadUrlRequest(context),
+            ttl: configService.get<number>('THROTTLE_TTL_UPLOAD') ?? 60_000,
           },
         ],
       }),

@@ -8,6 +8,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 
 import type { JwtPrincipal } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -22,6 +23,7 @@ export class SessionsController {
   constructor(private readonly sessionsService: SessionsService) {}
 
   @Post('upload-url')
+  @Throttle({ upload: {} })
   async createUploadUrl(@CurrentUser() user: JwtPrincipal, @Body() dto: CreateUploadUrlDto) {
     return this.sessionsService.createPending(user.userId, dto);
   }
