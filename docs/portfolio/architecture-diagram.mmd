@@ -1,0 +1,89 @@
+%% SingRuler portfolio architecture diagram.
+%% Source of truth: docs/ARCHITECTURE.md and docs/adr/README.md.
+%% Render command, when mermaid-cli is available:
+%% mmdc -i docs/portfolio/architecture-diagram.mmd -o docs/portfolio/architecture-diagram.png -b transparent
+
+flowchart TB
+    %% ADR-011
+    FE["Next.js static SPA<br/>GCS hosting"]
+
+    %% ADR-006
+    GCS["GCS bucket<br/>audio objects, frontend, backups"]
+
+    %% ADR-001
+    subgraph GKE["GKE Standard cluster"]
+        %% ADR-002, ADR-007
+        API["NestJS API<br/>auth, upload, sessions, feedback API"]
+
+        %% ADR-003, ADR-005
+        RQ[("redis-queue<br/>analysis:jobs + feedback:jobs")]
+
+        %% ADR-005, ADR-007
+        RS[("redis-session<br/>refresh tokens + cache")]
+
+        %% ADR-005, ADR-008
+        PG[("Postgres 16 + pgvector<br/>sessions, metrics, KB, feedback")]
+
+        %% ADR-001, ADR-004
+        subgraph SpotPool["Spot worker pool, phased"]
+            %% ADR-003, ADR-004
+            AW["worker-audio<br/>Python + librosa pYIN"]
+
+            %% ADR-003, ADR-008
+            RW["worker-rag<br/>hybrid search + grounded generation"]
+        end
+
+        %% ADR-009
+        OBS["Prometheus + Grafana + Loki"]
+    end
+
+    %% ADR-008
+    OpenAI["OpenAI<br/>text-embedding-3-large"]
+
+    %% ADR-008
+    Vertex["Vertex AI<br/>Gemini Flash"]
+
+    %% ADR-002, ADR-007, ADR-011
+    FE -->|"REST + httpOnly refresh cookie"| API
+
+    %% ADR-006, ADR-011
+    FE -->|"Signed URL PUT/GET"| GCS
+
+    %% ADR-006
+    API -->|"issue signed URL"| GCS
+
+    %% ADR-003
+    API -->|"XADD analysis:jobs / feedback:jobs"| RQ
+
+    %% ADR-005, ADR-007
+    API -->|"token validation + cache"| RS
+
+    %% ADR-005, ADR-007, ADR-008
+    API -->|"owned sessions, metrics, feedback"| PG
+
+    %% ADR-003, ADR-004
+    RQ -->|"XREADGROUP analysis:jobs"| AW
+
+    %% ADR-006
+    AW -->|"download uploaded audio"| GCS
+
+    %% ADR-004, ADR-005
+    AW -->|"session_metrics + weakness_flags"| PG
+
+    %% ADR-003, ADR-008
+    RQ -->|"XREADGROUP feedback:jobs"| RW
+
+    %% ADR-005, ADR-008
+    RW -->|"KB chunks, flags, feedback rows"| PG
+
+    %% ADR-008
+    RW -->|"embed query / KB"| OpenAI
+
+    %% ADR-008
+    RW -->|"generate JSON feedback"| Vertex
+
+    %% ADR-009
+    API -.->|"metrics/logs"| OBS
+
+    %% ADR-009
+    AW -.->|"worker metrics"| OBS
