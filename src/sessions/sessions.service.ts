@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import type { Repository } from 'typeorm';
 
 import { toIsoString } from '../common/utils/date.util';
 import { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
@@ -12,6 +10,7 @@ import { CreateUploadUrlDto } from './dto/create-upload-url.dto';
 import { Session } from './entities/session.entity';
 import { SessionMetric } from './entities/session-metric.entity';
 import { WeaknessFlag } from './entities/weakness-flag.entity';
+import { SessionRepository } from './repository/session.repository';
 
 export interface UploadUrlResponse {
   expiresAt: string;
@@ -57,7 +56,7 @@ export interface SessionResponse {
 @Injectable()
 export class SessionsService {
   constructor(
-    @InjectRepository(Session) private readonly sessions: Repository<Session>,
+    private readonly sessions: SessionRepository,
     private readonly jobsProducer: SessionJobsProducer,
     @Inject(STORAGE) private readonly storage: StoragePort,
   ) {}
@@ -65,12 +64,11 @@ export class SessionsService {
   async createPending(userId: string, dto: CreateUploadUrlDto): Promise<UploadUrlResponse> {
     const sessionId = randomUUID();
     const objectKey = this.storage.buildObjectKey(userId, sessionId, extname(dto.filename));
-    const session = this.sessions.create({
+    const session = this.sessions.createPending({
       contentType: dto.contentType,
       id: sessionId,
       objectKey,
       originalFilename: dto.filename,
-      status: 'pending',
       userId,
     });
 
@@ -114,33 +112,13 @@ export class SessionsService {
   }
 
   async listOwned(userId: string): Promise<SessionResponse[]> {
-    const sessions = await this.sessions.find({
-      order: {
-        createdAt: 'DESC',
-      },
-      relations: {
-        metric: true,
-        weaknessFlags: true,
-      },
-      where: {
-        userId,
-      },
-    });
+    const sessions = await this.sessions.findOwnedByUserWithRelations(userId);
 
     return sessions.map((session) => this.toSessionResponse(session));
   }
 
   private async getOwnedOrThrow(userId: string, sessionId: string): Promise<Session> {
-    const session = await this.sessions.findOne({
-      relations: {
-        metric: true,
-        weaknessFlags: true,
-      },
-      where: {
-        id: sessionId,
-        userId,
-      },
-    });
+    const session = await this.sessions.findOwnedByIdWithRelations(userId, sessionId);
 
     if (session === null) {
       throw new NotFoundException('Session not found');
