@@ -6,10 +6,17 @@ coverage
 **/.venv/
 __pycache__
 *.pyc
+.pytest_cache/
 .env
 .env.local
 .DS_Store
 yarn-error.log
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+infra/terraform/*.tfvars
 
 # Agents
 /.claude/
