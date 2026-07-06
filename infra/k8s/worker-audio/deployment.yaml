@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-audio
+  namespace: vocal-log
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker-audio
+  template:
+    metadata:
+      labels:
+        app: worker-audio
+    spec:
+      serviceAccountName: worker-audio
+      tolerations:
+        - key: workload
+          operator: Equal
+          value: audio-worker
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: workload
+                    operator: In
+                    values:
+                      - audio-worker
+      containers:
+        - name: worker-audio
+          image: asia-northeast3-docker.pkg.dev/PROJECT_ID/docker/singruler-worker-audio:CHANGE_ME
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: REDIS_URL
+              value: redis://redis-queue:6379/0
+            - name: PG_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: app-secret
+                  key: PG_DSN
+            - name: ANALYSIS_STREAM
+              value: analysis:jobs
+            - name: ANALYSIS_GROUP
+              value: audio-workers
+            - name: ANALYSIS_DLQ_STREAM
+              value: analysis:dlq
+            - name: ANALYSIS_MAX_RETRIES
+              value: '3'
+            - name: XAUTOCLAIM_MIN_IDLE_MS
+              value: '300000'
+            - name: XAUTOCLAIM_COUNT
+              value: '10'
+            - name: GCS_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: GCS_BUCKET
+            - name: GCS_PROJECT_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: GCS_PROJECT_ID
+            - name: WORKER_METRICS_PORT
+              value: '8001'
+          ports:
+            - name: metrics
+              containerPort: 8001
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: '1'
+              memory: 2Gi

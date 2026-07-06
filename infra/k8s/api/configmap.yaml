@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: vocal-log
+data:
+  NODE_ENV: production
+  APP_NAME: singruler-api
+  APP_PORT: '3000'
+  LOG_LEVEL: info
+  LOG_LOKI_ENABLED: 'false'
+  LOG_STDOUT_ENABLED: 'true'
+  THROTTLE_TTL: '60000'
+  THROTTLE_LIMIT: '100'
+  THROTTLE_TTL_UPLOAD: '60000'
+  THROTTLE_LIMIT_UPLOAD: '10'
+  REDIS_ENABLED: 'true'
+  REDIS_HOST: redis-queue
+  REDIS_PORT: '6379'
+  REDIS_DB: '0'
+  REDIS_KEY_PREFIX: ''
+  SESSION_REDIS_ENABLED: 'true'
+  SESSION_REDIS_HOST: redis-session
+  SESSION_REDIS_PORT: '6379'
+  SESSION_REDIS_KEY_PREFIX: 'sess:'
+  BULLMQ_ENABLED: 'false'
+  PROMETHEUS_ENABLED: 'true'
+  DB_TYPE: postgres
+  DB_HOST: postgres
+  DB_PORT: '5432'
+  DB_USERNAME: app
+  DB_DATABASE: app
+  JWT_ACCESS_TTL: 900s
+  JWT_REFRESH_TTL_DAYS: '14'
+  REFRESH_COOKIE_NAME: rt
+  WEB_ORIGIN: https://singruler.example.com
+  COOKIE_SAMESITE: none
+  COOKIE_SECURE: 'true'
+  OAUTH_ALLOWED_RETURN_ORIGINS: https://singruler.example.com
+  OAUTH_STATE_TTL_SEC: '600'
+  GOOGLE_OAUTH_CLIENT_ID: ''
+  GOOGLE_OAUTH_REDIRECT_URI: https://api.singruler.example.com/v1/auth/oauth/google/callback
+  GCS_BUCKET: singruler-prod-audio
+  GCS_PROJECT_ID: PROJECT_ID
+  STORAGE_PROVIDER: gcs
+  STORAGE_ENDPOINT: ''
+  STORAGE_PUBLIC_ENDPOINT: ''
+  SIGNED_URL_TTL_SEC: '900'
+  ANALYSIS_STREAM: analysis:jobs
+  ANALYSIS_GROUP: audio-workers
+  FEEDBACK_STREAM: feedback:jobs
+  FEEDBACK_GROUP: rag-workers
+  RAG_ADMIN_EMAILS: ''
