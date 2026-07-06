@@ -10,19 +10,25 @@ import { AuthController, MeController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AuthCookieService } from './auth-cookie.service';
 import { AuthEvent } from './entities/auth-event.entity';
+import { OAuthIdentity } from './entities/oauth-identity.entity';
 import { TokenFamily } from './entities/token-family.entity';
 import { User } from './entities/user.entity';
+import { OAuthController } from './oauth.controller';
+import { OAuthService } from './oauth.service';
+import { GoogleOAuthProvider } from './oauth/google-oauth.provider';
+import { OAUTH_PROVIDER } from './oauth/oauth-provider.port';
 import { PasswordService } from './password.service';
 import { AuthEventRepository } from './repository/auth-event.repository';
+import { OAuthIdentityRepository } from './repository/oauth-identity.repository';
 import { TokenFamilyRepository } from './repository/token-family.repository';
 import { UserRepository } from './repository/user.repository';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { TokenService } from './token.service';
 
 @Module({
-  controllers: [AuthController, MeController],
+  controllers: [AuthController, MeController, OAuthController],
   imports: [
-    TypeOrmModule.forFeature([User, TokenFamily, AuthEvent]),
+    TypeOrmModule.forFeature([User, TokenFamily, AuthEvent, OAuthIdentity]),
     PassportModule,
     RedisModule,
     JwtModule.registerAsync({
@@ -45,11 +51,17 @@ import { TokenService } from './token.service';
     AuthService,
     AuthCookieService,
     AuthEventRepository,
+    OAuthIdentityRepository,
     PasswordService,
     TokenFamilyRepository,
     TokenService,
     UserRepository,
     JwtStrategy,
+    OAuthService,
+    {
+      provide: OAUTH_PROVIDER,
+      useClass: GoogleOAuthProvider,
+    },
   ],
   exports: [AuthService],
 })

@@ -42,6 +42,11 @@ export class RedisService implements OnModuleDestroy {
     return client.get(key);
   }
 
+  async getDel(key: string): Promise<string | null> {
+    const client = await this.getRequiredConnectedClient();
+    return client.getdel(key);
+  }
+
   async del(...keys: string[]): Promise<number> {
     if (keys.length === 0) {
       return 0;

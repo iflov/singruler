@@ -79,6 +79,7 @@
     "dayjs": "^1.11.19",
     "eslint-plugin-simple-import-sort": "^12.1.1",
     "eslint-plugin-unused-imports": "^4.4.1",
+    "google-auth-library": "^9.6.3",
     "helmet": "^8.1.0",
     "husky": "^9.1.7",
     "ioredis": "^5.10.0",

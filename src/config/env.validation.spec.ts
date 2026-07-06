@@ -61,6 +61,13 @@ describe('validationSchema', () => {
       expect(value.COOKIE_SAMESITE).toBe('lax');
       expect(value.COOKIE_SECURE).toBe(false);
       expect(value.WEB_ORIGIN).toBe('http://localhost:3002');
+      expect(value.OAUTH_ALLOWED_RETURN_ORIGINS).toBe('http://localhost:3002');
+      expect(value.OAUTH_STATE_TTL_SEC).toBe(600);
+      expect(value.GOOGLE_OAUTH_CLIENT_ID).toBe('');
+      expect(value.GOOGLE_OAUTH_CLIENT_SECRET).toBe('');
+      expect(value.GOOGLE_OAUTH_REDIRECT_URI).toBe(
+        'http://localhost:3000/v1/auth/oauth/google/callback',
+      );
       expect(value.GCS_BUCKET).toBe('singruler-local');
       expect(value.GCS_PROJECT_ID).toBe('singruler-local');
       expect(value.STORAGE_PROVIDER).toBe('gcs');
@@ -134,6 +141,11 @@ describe('validationSchema', () => {
         COOKIE_SAMESITE: 'none',
         COOKIE_SECURE: true,
         WEB_ORIGIN: 'https://web.example.com,https://admin.example.com',
+        OAUTH_ALLOWED_RETURN_ORIGINS: 'https://web.example.com,https://admin.example.com',
+        OAUTH_STATE_TTL_SEC: 300,
+        GOOGLE_OAUTH_CLIENT_ID: 'google-client-id.apps.googleusercontent.com',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'google-client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: 'https://api.example.com/v1/auth/oauth/google/callback',
         GCS_BUCKET: 'singruler-prod',
         GCS_PROJECT_ID: 'singruler-project',
         STORAGE_PROVIDER: 'gcs',
@@ -160,10 +172,30 @@ describe('validationSchema', () => {
       expect(value.COOKIE_SAMESITE).toBe('none');
       expect(value.COOKIE_SECURE).toBe(true);
       expect(value.WEB_ORIGIN).toBe('https://web.example.com,https://admin.example.com');
+      expect(value.OAUTH_ALLOWED_RETURN_ORIGINS).toBe(
+        'https://web.example.com,https://admin.example.com',
+      );
+      expect(value.OAUTH_STATE_TTL_SEC).toBe(300);
+      expect(value.GOOGLE_OAUTH_CLIENT_ID).toBe('google-client-id.apps.googleusercontent.com');
+      expect(value.GOOGLE_OAUTH_REDIRECT_URI).toBe(
+        'https://api.example.com/v1/auth/oauth/google/callback',
+      );
       expect(value.GCS_BUCKET).toBe('singruler-prod');
       expect(value.STORAGE_ENDPOINT).toBe('http://fake-gcs:4443');
       expect(value.STORAGE_PUBLIC_ENDPOINT).toBe('http://localhost:4443');
       expect(value.ANALYSIS_STREAM).toBe('analysis:custom');
+    });
+
+    it('defaults OAuth return origins to the configured web origin', () => {
+      const { value, error } = validationSchema.validate({
+        ...requiredValues,
+        WEB_ORIGIN: 'https://web.example.com,https://admin.example.com',
+      });
+
+      expect(error).toBeUndefined();
+      expect(value.OAUTH_ALLOWED_RETURN_ORIGINS).toBe(
+        'https://web.example.com,https://admin.example.com',
+      );
     });
   });
 
@@ -201,6 +233,13 @@ describe('validationSchema', () => {
       ['COOKIE_SAMESITE', 'strict', '"COOKIE_SAMESITE" must be one of'],
       ['WEB_ORIGIN', 'not-a-url', '"WEB_ORIGIN" must be a valid uri'],
       ['WEB_ORIGIN', 'https://web.example.com/app', '"WEB_ORIGIN" must be a browser origin'],
+      [
+        'OAUTH_ALLOWED_RETURN_ORIGINS',
+        'https://web.example.com/app',
+        'browser origins without path',
+      ],
+      ['OAUTH_STATE_TTL_SEC', 0, '"OAUTH_STATE_TTL_SEC" must be a positive number'],
+      ['GOOGLE_OAUTH_REDIRECT_URI', 'not-a-url', '"GOOGLE_OAUTH_REDIRECT_URI" must be a valid uri'],
       ['STORAGE_PROVIDER', 'filesystem', '"STORAGE_PROVIDER" must be'],
       ['STORAGE_ENDPOINT', 'not-a-url', '"STORAGE_ENDPOINT" must be a valid uri'],
       ['STORAGE_PUBLIC_ENDPOINT', 'not-a-url', '"STORAGE_PUBLIC_ENDPOINT" must be a valid uri'],

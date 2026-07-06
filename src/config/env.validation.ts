@@ -1,6 +1,30 @@
 import * as Joi from 'joi';
 
 const cookieSecureSchema = Joi.boolean().truthy('true').falsy('false');
+const browserOriginListSchema = Joi.string().custom((value: string, helpers: Joi.CustomHelpers) => {
+  for (const origin of value.split(',')) {
+    const trimmed = origin.trim();
+    const { error } = Joi.string()
+      .uri({ scheme: ['http', 'https'] })
+      .validate(trimmed);
+
+    if (error !== undefined) {
+      return helpers.error('string.uri');
+    }
+
+    const parsed = new URL(trimmed);
+    const hasPathOrQuery =
+      parsed.pathname !== '/' || parsed.search.length > 0 || parsed.hash.length > 0;
+
+    if (hasPathOrQuery || parsed.origin !== trimmed.replace(/\/$/, '')) {
+      return helpers.message({
+        custom: 'origin list entries must be browser origins without path',
+      });
+    }
+  }
+
+  return value;
+});
 
 export const validationSchema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'production', 'test').default('development'),
@@ -59,30 +83,20 @@ export const validationSchema = Joi.object({
     otherwise: cookieSecureSchema.default(false),
     then: cookieSecureSchema.default(true),
   }),
-  WEB_ORIGIN: Joi.string()
-    .custom((value: string, helpers: Joi.CustomHelpers) => {
-      for (const origin of value.split(',')) {
-        const trimmed = origin.trim();
-        const { error } = Joi.string()
-          .uri({ scheme: ['http', 'https'] })
-          .validate(trimmed);
-
-        if (error !== undefined) {
-          return helpers.error('string.uri');
-        }
-
-        const parsed = new URL(trimmed);
-        const hasPathOrQuery =
-          parsed.pathname !== '/' || parsed.search.length > 0 || parsed.hash.length > 0;
-
-        if (hasPathOrQuery || parsed.origin !== trimmed.replace(/\/$/, '')) {
-          return helpers.message({ custom: '"WEB_ORIGIN" must be a browser origin without path' });
-        }
-      }
-
-      return value;
-    })
+  WEB_ORIGIN: browserOriginListSchema
+    .messages({ custom: '"WEB_ORIGIN" must be a browser origin without path' })
     .default('http://localhost:3002'),
+  OAUTH_ALLOWED_RETURN_ORIGINS: browserOriginListSchema
+    .messages({
+      custom: '"OAUTH_ALLOWED_RETURN_ORIGINS" must contain browser origins without path',
+    })
+    .optional(),
+  OAUTH_STATE_TTL_SEC: Joi.number().integer().positive().default(600),
+  GOOGLE_OAUTH_CLIENT_ID: Joi.string().allow('').default(''),
+  GOOGLE_OAUTH_CLIENT_SECRET: Joi.string().allow('').default(''),
+  GOOGLE_OAUTH_REDIRECT_URI: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .default('http://localhost:3000/v1/auth/oauth/google/callback'),
   GCS_BUCKET: Joi.string().default('singruler-local'),
   GCS_PROJECT_ID: Joi.string().default('singruler-local'),
   STORAGE_PROVIDER: Joi.string().valid('gcs').default('gcs'),
@@ -102,6 +116,10 @@ export const validationSchema = Joi.object({
   GRAFANA_ADMIN_USER: Joi.string(),
   GRAFANA_ADMIN_PASSWORD: Joi.string(),
 }).custom((value: Record<string, unknown>, helpers: Joi.CustomHelpers) => {
+  if (typeof value.OAUTH_ALLOWED_RETURN_ORIGINS !== 'string') {
+    value.OAUTH_ALLOWED_RETURN_ORIGINS = value.WEB_ORIGIN;
+  }
+
   if (value.NODE_ENV === 'production' && value.COOKIE_SECURE !== true) {
     return helpers.message({
       custom: '"COOKIE_SECURE" must be true when "NODE_ENV" is production',

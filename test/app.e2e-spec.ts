@@ -11,6 +11,14 @@ import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureHttpApp } from '../src/app.setup';
+import {
+  OAUTH_PROVIDER,
+  type OAuthAuthorizationUrlArgs,
+  type OAuthCodeExchangeArgs,
+  type OAuthIdTokenVerificationArgs,
+  type OAuthProfile,
+  type OAuthProvider,
+} from '../src/auth/oauth/oauth-provider.port';
 
 interface HeaderResponse {
   headers: Record<string, string | string[] | undefined>;
@@ -19,6 +27,50 @@ interface HeaderResponse {
 interface AuthSession {
   accessToken: string;
   userId: string;
+}
+
+class FakeOAuthProvider implements OAuthProvider {
+  private readonly profilesByCode = new Map<string, OAuthProfile>();
+
+  lastAuthorizationArgs: OAuthAuthorizationUrlArgs | null = null;
+
+  buildAuthorizationUrl(args: OAuthAuthorizationUrlArgs): string {
+    this.lastAuthorizationArgs = args;
+    const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    url.searchParams.set('client_id', 'fake-client-id');
+    url.searchParams.set('redirect_uri', args.redirectUri);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'openid email profile');
+    url.searchParams.set('state', args.state);
+    url.searchParams.set('code_challenge', args.codeChallenge);
+    url.searchParams.set('code_challenge_method', 'S256');
+    url.searchParams.set('nonce', args.nonce);
+
+    return url.toString();
+  }
+
+  exchangeCode(args: OAuthCodeExchangeArgs): Promise<{ idToken: string }> {
+    return Promise.resolve({ idToken: `id-token:${args.code}` });
+  }
+
+  verifyAndExtract(args: OAuthIdTokenVerificationArgs): Promise<OAuthProfile> {
+    const profile = this.profilesByCode.get(args.idToken.replace('id-token:', ''));
+
+    if (profile === undefined) {
+      return Promise.reject(new Error(`No fake OAuth profile for ${args.idToken}`));
+    }
+
+    return Promise.resolve(profile);
+  }
+
+  reset(): void {
+    this.lastAuthorizationArgs = null;
+    this.profilesByCode.clear();
+  }
+
+  setProfileForCode(code: string, profile: OAuthProfile): void {
+    this.profilesByCode.set(code, profile);
+  }
 }
 
 const analysisStream = process.env.ANALYSIS_STREAM ?? `analysis:jobs:e2e:${process.pid}`;
@@ -141,6 +193,7 @@ describe('AppController (e2e)', () => {
   let app: INestApplication;
   let baseUrl: string;
   let dataSource: DataSource;
+  let fakeOAuthProvider: FakeOAuthProvider;
   let redis: Redis;
 
   beforeAll(async () => {
@@ -153,9 +206,13 @@ describe('AppController (e2e)', () => {
     await redis.connect();
     await redis.del(analysisStream);
 
+    fakeOAuthProvider = new FakeOAuthProvider();
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(OAUTH_PROVIDER)
+      .useValue(fakeOAuthProvider)
+      .compile();
 
     app = moduleRef.createNestApplication();
     configureHttpApp(app);
@@ -163,16 +220,33 @@ describe('AppController (e2e)', () => {
     dataSource = app.get(DataSource);
     await dataSource.runMigrations();
     await dataSource.query(
-      'TRUNCATE TABLE weakness_flags, session_metrics, sessions, auth_events, token_families, users RESTART IDENTITY CASCADE',
+      'TRUNCATE TABLE weakness_flags, session_metrics, sessions, oauth_identities, auth_events, token_families, users RESTART IDENTITY CASCADE',
     );
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
   });
 
   afterAll(async () => {
-    await redis.quit();
-    await app.close();
+    if (redis !== undefined) {
+      await redis.quit();
+    }
+    if (app !== undefined) {
+      await app.close();
+    }
   });
+
+  beforeEach(() => {
+    fakeOAuthProvider.reset();
+  });
+
+  async function queryRows<T extends Record<string, unknown>>(
+    sql: string,
+    parameters?: unknown[],
+  ): Promise<T[]> {
+    const rows: unknown = await dataSource.query(sql, parameters);
+
+    return rows as T[];
+  }
 
   async function registerAndLogin(emailPrefix: string): Promise<AuthSession> {
     const agent = request.agent(baseUrl);
@@ -407,6 +481,259 @@ describe('AppController (e2e)', () => {
       code: 401,
       data: null,
     });
+  });
+
+  it('starts Google OAuth with a standardized JSON envelope and PKCE S256 authorize URL', async () => {
+    const response = await request(baseUrl)
+      .post('/v1/auth/oauth/google')
+      .send({ returnTo: 'http://localhost:3002/sessions?from=oauth' })
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      code: 200,
+      data: {
+        authorizeUrl: expect.any(String),
+      },
+      message: 'ok',
+    });
+
+    const authorizeUrl = new URL(response.body.data.authorizeUrl as string);
+
+    expect(authorizeUrl.origin).toBe('https://accounts.google.com');
+    expect(authorizeUrl.searchParams.get('response_type')).toBe('code');
+    expect(authorizeUrl.searchParams.get('scope')).toBe('openid email profile');
+    expect(authorizeUrl.searchParams.get('state')).toEqual(expect.any(String));
+    expect(authorizeUrl.searchParams.get('code_challenge')).toEqual(expect.any(String));
+    expect(authorizeUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(authorizeUrl.searchParams.get('nonce')).toEqual(expect.any(String));
+    expect(fakeOAuthProvider.lastAuthorizationArgs).toMatchObject({
+      redirectUri: 'http://localhost:3000/v1/auth/oauth/google/callback',
+      state: authorizeUrl.searchParams.get('state'),
+    });
+  });
+
+  it('completes Google OAuth callback with refresh cookie, refreshes access, and detects refresh reuse', async () => {
+    const email = `oauth-new-${Date.now()}@example.com`;
+    const returnTo = 'http://localhost:3002/trends?from=oauth';
+    fakeOAuthProvider.setProfileForCode('valid-oauth-code', {
+      email,
+      emailVerified: true,
+      providerUserId: `google-sub-${Date.now()}`,
+    });
+    const startResponse = await request(baseUrl)
+      .post('/v1/auth/oauth/google')
+      .send({ returnTo })
+      .expect(200);
+    const state = new URL(startResponse.body.data.authorizeUrl as string).searchParams.get('state');
+
+    const callbackResponse = await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'valid-oauth-code', state })
+      .expect(302);
+    const firstRefreshCookie = getRefreshCookiePair(callbackResponse);
+
+    expect(callbackResponse.headers.location).toBe(returnTo);
+    expect(callbackResponse.text).not.toContain('access');
+    expect(firstRefreshCookie).toEqual(expect.stringContaining('rt='));
+    const setCookie = callbackResponse.headers['set-cookie'];
+    const cookies = Array.isArray(setCookie)
+      ? setCookie
+      : setCookie === undefined
+        ? []
+        : [setCookie];
+    const refreshCookie = cookies.find((cookie) => cookie.startsWith('rt='));
+    expect(refreshCookie).toContain('HttpOnly');
+    expect(refreshCookie).toContain('SameSite=Lax');
+    expect(refreshCookie).not.toContain('Secure');
+
+    const refreshResponse = await request(baseUrl)
+      .post('/v1/auth/refresh')
+      .set('Cookie', firstRefreshCookie)
+      .expect(200);
+    const userId = refreshResponse.body.data.user.id as string;
+    const secondRefreshCookie = getRefreshCookiePair(refreshResponse);
+
+    expect(refreshResponse.body).toMatchObject({
+      code: 200,
+      data: {
+        accessToken: expect.any(String),
+        user: {
+          email,
+        },
+      },
+      message: 'ok',
+    });
+    expect(secondRefreshCookie).not.toBe(firstRefreshCookie);
+
+    const reuseResponse = await request(baseUrl)
+      .post('/v1/auth/refresh')
+      .set('Cookie', firstRefreshCookie)
+      .expect(401);
+
+    expect(reuseResponse.body).toMatchObject({
+      code: 401,
+      data: null,
+    });
+
+    const identities = await queryRows<{
+      provider: string;
+      provider_user_id: string;
+      user_id: string;
+    }>('SELECT provider, provider_user_id, user_id FROM oauth_identities WHERE user_id = $1', [
+      userId,
+    ]);
+    const eventTypes = await queryRows<{ type: string }>(
+      'SELECT type FROM auth_events WHERE user_id = $1 ORDER BY created_at ASC',
+      [userId],
+    );
+    const tokenFamilies = await queryRows<{ revoke_reason: string | null }>(
+      'SELECT revoke_reason FROM token_families WHERE user_id = $1',
+      [userId],
+    );
+
+    expect(identities).toEqual([
+      {
+        provider: 'google',
+        provider_user_id: expect.stringContaining('google-sub-'),
+        user_id: userId,
+      },
+    ]);
+    expect(eventTypes.map((event) => event.type)).toEqual(
+      expect.arrayContaining(['register', 'oauth_login', 'rotate', 'revoke']),
+    );
+    expect(tokenFamilies).toContainEqual({ revoke_reason: 'refresh_reuse' });
+  });
+
+  it('rejects forged or replayed OAuth state before issuing tokens', async () => {
+    const before = await queryRows<{ identities: number; users: number }>(
+      'SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM oauth_identities) AS identities',
+    );
+    fakeOAuthProvider.setProfileForCode('forged-code', {
+      email: `forged-${Date.now()}@example.com`,
+      emailVerified: true,
+      providerUserId: `forged-sub-${Date.now()}`,
+    });
+
+    const forgedResponse = await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'forged-code', state: 'not-a-real-state' })
+      .expect(401);
+    const afterForged = await queryRows<{ identities: number; users: number }>(
+      'SELECT (SELECT count(*)::int FROM users) AS users, (SELECT count(*)::int FROM oauth_identities) AS identities',
+    );
+
+    expect(forgedResponse.body).toMatchObject({
+      code: 401,
+      data: null,
+    });
+    expect(afterForged[0]).toEqual(before[0]);
+
+    const startResponse = await request(baseUrl).post('/v1/auth/oauth/google').send({}).expect(200);
+    const state = new URL(startResponse.body.data.authorizeUrl as string).searchParams.get('state');
+    fakeOAuthProvider.setProfileForCode('single-use-code', {
+      email: `single-use-${Date.now()}@example.com`,
+      emailVerified: true,
+      providerUserId: `single-use-sub-${Date.now()}`,
+    });
+
+    await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'single-use-code', state })
+      .expect(302);
+    await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'single-use-code', state })
+      .expect(401);
+  });
+
+  it('links verified Google email collisions to the existing user and rejects unverified emails', async () => {
+    const agent = request.agent(baseUrl);
+    const email = `oauth-collision-${Date.now()}@example.com`;
+    await agent
+      .post('/v1/auth/register')
+      .send({ email, password: 'correct-horse-battery-staple' })
+      .expect(201);
+    const existingUsers = await queryRows<{ id: string }>('SELECT id FROM users WHERE email = $1', [
+      email,
+    ]);
+
+    fakeOAuthProvider.setProfileForCode('collision-code', {
+      email,
+      emailVerified: true,
+      providerUserId: `collision-sub-${Date.now()}`,
+    });
+    const startResponse = await request(baseUrl).post('/v1/auth/oauth/google').send({}).expect(200);
+    const state = new URL(startResponse.body.data.authorizeUrl as string).searchParams.get('state');
+
+    await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'collision-code', state })
+      .expect(302);
+
+    const usersWithEmail = await queryRows<{ id: string }>(
+      'SELECT id FROM users WHERE email = $1',
+      [email],
+    );
+    const linkedIdentities = await queryRows<{ user_id: string }>(
+      'SELECT user_id FROM oauth_identities WHERE provider = $1 AND provider_user_id LIKE $2',
+      ['google', 'collision-sub-%'],
+    );
+
+    expect(usersWithEmail).toEqual(existingUsers);
+    expect(linkedIdentities).toEqual([{ user_id: existingUsers[0].id }]);
+
+    fakeOAuthProvider.setProfileForCode('unverified-code', {
+      email: `unverified-${Date.now()}@example.com`,
+      emailVerified: false,
+      providerUserId: `unverified-sub-${Date.now()}`,
+    });
+    const unverifiedStart = await request(baseUrl)
+      .post('/v1/auth/oauth/google')
+      .send({})
+      .expect(200);
+    const unverifiedState = new URL(
+      unverifiedStart.body.data.authorizeUrl as string,
+    ).searchParams.get('state');
+
+    const unverifiedResponse = await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'unverified-code', state: unverifiedState })
+      .expect(401);
+
+    expect(unverifiedResponse.body).toMatchObject({
+      code: 401,
+      data: null,
+    });
+  });
+
+  it('prevents OAuth open redirects at start and rejects callback-time returnTo tampering', async () => {
+    fakeOAuthProvider.setProfileForCode('safe-code', {
+      email: `safe-${Date.now()}@example.com`,
+      emailVerified: true,
+      providerUserId: `safe-sub-${Date.now()}`,
+    });
+    const startResponse = await request(baseUrl)
+      .post('/v1/auth/oauth/google')
+      .send({ returnTo: 'https://evil.example.com/phish' })
+      .expect(200);
+    const state = new URL(startResponse.body.data.authorizeUrl as string).searchParams.get('state');
+
+    const callbackResponse = await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'safe-code', state })
+      .expect(302);
+
+    expect(callbackResponse.headers.location).toBe('http://localhost:3002');
+
+    const tamperStart = await request(baseUrl).post('/v1/auth/oauth/google').send({}).expect(200);
+    const tamperState = new URL(tamperStart.body.data.authorizeUrl as string).searchParams.get(
+      'state',
+    );
+
+    await request(baseUrl)
+      .get('/v1/auth/oauth/google/callback')
+      .query({ code: 'safe-code', state: tamperState, returnTo: 'https://evil.example.com' })
+      .expect(400);
   });
 
   it('lists owned sessions and returns owner-isolated trends with analyzer versions', async () => {

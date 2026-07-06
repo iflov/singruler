@@ -5,6 +5,7 @@ interface MockRedisClient {
   del: jest.Mock<Promise<number>, [string, ...string[]]>;
   expire: jest.Mock<Promise<number>, [string, number]>;
   get: jest.Mock<Promise<string | null>, [string]>;
+  getdel: jest.Mock<Promise<string | null>, [string]>;
   ping: jest.Mock<Promise<string>, []>;
   quit: jest.Mock<Promise<string>, []>;
   sadd: jest.Mock<Promise<number>, [string, ...string[]]>;
@@ -41,6 +42,7 @@ describe('RedisService', () => {
       del: jest.fn().mockResolvedValue(1),
       expire: jest.fn().mockResolvedValue(1),
       get: jest.fn().mockResolvedValue('value'),
+      getdel: jest.fn().mockResolvedValue('value'),
       ping: jest.fn().mockResolvedValue('PONG'),
       quit: jest.fn().mockResolvedValue('OK'),
       sadd: jest.fn().mockResolvedValue(1),
@@ -103,10 +105,12 @@ describe('RedisService', () => {
 
       await expect(service.set('key', 'value', 60)).resolves.toBe('OK');
       await expect(service.get('key')).resolves.toBe('value');
+      await expect(service.getDel('key')).resolves.toBe('value');
       await expect(service.del('key')).resolves.toBe(1);
 
       expect(client.set).toHaveBeenCalledWith('key', 'value', 'EX', 60);
       expect(client.get).toHaveBeenCalledWith('key');
+      expect(client.getdel).toHaveBeenCalledWith('key');
       expect(client.del).toHaveBeenCalledWith('key');
     });
 

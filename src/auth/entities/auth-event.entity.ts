@@ -10,7 +10,7 @@ import {
 import { TokenFamily } from './token-family.entity';
 import { User } from './user.entity';
 
-export type AuthEventType = 'login' | 'rotate' | 'revoke' | 'register';
+export type AuthEventType = 'login' | 'oauth_login' | 'rotate' | 'revoke' | 'register';
 
 @Entity({ name: 'auth_events' })
 export class AuthEvent {
