@@ -133,6 +133,10 @@ services:
       PG_DSN: postgresql://${DB_USERNAME:-app}:${DB_PASSWORD:-app}@postgres:5432/${DB_DATABASE:-app}
       ANALYSIS_STREAM: ${ANALYSIS_STREAM:-analysis:jobs}
       ANALYSIS_GROUP: ${ANALYSIS_GROUP:-audio-workers}
+      XAUTOCLAIM_MIN_IDLE_MS: ${XAUTOCLAIM_MIN_IDLE_MS:-300000}
+      XAUTOCLAIM_COUNT: ${XAUTOCLAIM_COUNT:-10}
+      ANALYSIS_MAX_RETRIES: ${ANALYSIS_MAX_RETRIES:-3}
+      ANALYSIS_DLQ_STREAM: ${ANALYSIS_DLQ_STREAM:-analysis:dlq}
       GCS_BUCKET: ${GCS_BUCKET:-singruler-local}
       GCS_PROJECT_ID: ${GCS_PROJECT_ID:-singruler-local}
       STORAGE_ENDPOINT: ${DOCKER_STORAGE_ENDPOINT:-http://fake-gcs-server:4443}

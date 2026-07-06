@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from typing import Mapping
+from typing import Any, Mapping
 
 from redis import Redis
 from redis.exceptions import ResponseError
@@ -26,6 +26,10 @@ def main() -> int:
     ensure_consumer_group(redis_client, config)
 
     while True:
+        reclaimed_count = process_pending(redis_client, config)
+        if reclaimed_count > 0 and config.worker_once:
+            return 0
+
         messages = redis_client.xreadgroup(
             groupname=config.group,
             consumername=config.consumer,
@@ -54,6 +58,97 @@ def ensure_consumer_group(redis_client: Redis, config: WorkerConfig) -> None:
     except ResponseError as error:
         if "BUSYGROUP" not in str(error):
             raise
+
+
+def process_pending(redis_client: Redis, config: WorkerConfig) -> int:
+    next_start_id, reclaimed_messages = xautoclaim(redis_client, config)
+    reclaimed_count = 0
+
+    if reclaimed_messages:
+        logger.info(
+            "Reclaimed %d pending analysis jobs next_start_id=%s",
+            len(reclaimed_messages),
+            next_start_id,
+        )
+
+    for message_id, fields in reclaimed_messages:
+        delivery_count = get_delivery_count(redis_client, config, message_id, fields)
+        if delivery_count > config.max_retries:
+            move_to_dlq(redis_client, config, message_id, fields, delivery_count)
+        else:
+            process_message(redis_client, config, message_id, fields)
+        reclaimed_count += 1
+
+    return reclaimed_count
+
+
+def xautoclaim(redis_client: Redis, config: WorkerConfig) -> tuple[str, list[tuple[str, dict[str, str]]]]:
+    claimed = redis_client.xautoclaim(
+        config.stream,
+        config.group,
+        config.consumer,
+        min_idle_time=config.xautoclaim_min_idle_ms,
+        start_id="0-0",
+        count=config.reclaim_count,
+    )
+    next_start_id = str(claimed[0])
+    messages = [
+        (str(message_id), dict(fields))
+        for message_id, fields in claimed[1]
+    ]
+
+    return next_start_id, messages
+
+
+def get_delivery_count(
+    redis_client: Redis,
+    config: WorkerConfig,
+    message_id: str,
+    fields: Mapping[str, str],
+) -> int:
+    field_delivery_count = fields.get("delivery_count")
+    if field_delivery_count is not None:
+        return int(field_delivery_count)
+
+    pending_rows: list[dict[str, Any]] = redis_client.xpending_range(
+        config.stream,
+        config.group,
+        min=message_id,
+        max=message_id,
+        count=1,
+    )
+
+    if not pending_rows:
+        return 1
+
+    delivery_count = pending_rows[0].get("times_delivered")
+    return int(delivery_count) if delivery_count is not None else 1
+
+
+def move_to_dlq(
+    redis_client: Redis,
+    config: WorkerConfig,
+    message_id: str,
+    fields: Mapping[str, str],
+    delivery_count: int,
+) -> None:
+    redis_client.xadd(
+        config.dlq_stream,
+        {
+            **fields,
+            "deliveryCount": str(delivery_count),
+            "failedReason": "max_retries_exceeded",
+            "originalMessageId": message_id,
+        },
+    )
+    redis_client.xack(config.stream, config.group, message_id)
+    worker_metrics.jobs_failed.inc()
+    logger.warning(
+        "Moved analysis job %s to %s after %d deliveries",
+        message_id,
+        config.dlq_stream,
+        delivery_count,
+    )
 
 
 def process_message(
