@@ -75,8 +75,11 @@ class FakeOAuthProvider implements OAuthProvider {
 
 const analysisStream = process.env.ANALYSIS_STREAM ?? `analysis:jobs:e2e:${process.pid}`;
 const analysisGroup = process.env.ANALYSIS_GROUP ?? `audio-workers-e2e-${process.pid}`;
+const feedbackStream = process.env.FEEDBACK_STREAM ?? `feedback:jobs:e2e:${process.pid}`;
+const ragAdminEmail = 'feedback-admin@example.com';
 process.env.ANALYSIS_STREAM = analysisStream;
 process.env.ANALYSIS_GROUP = analysisGroup;
+process.env.FEEDBACK_STREAM = feedbackStream;
 const fakeGcsEndpoint = process.env.STORAGE_PUBLIC_ENDPOINT ?? 'http://localhost:4443';
 const fakeGcsBucket = process.env.GCS_BUCKET ?? 'singruler-test';
 
@@ -124,6 +127,22 @@ function createSineWavBuffer(durationS = 1, sampleRate = 16_000): Buffer {
 function resolvePythonBin(): string {
   const venvPython = join(process.cwd(), '.venv-worker-audio', 'bin', 'python');
   return existsSync(venvPython) ? venvPython : 'python3';
+}
+
+function parseStreamFields(fields: string[]): Record<string, string> {
+  const parsed: Record<string, string> = {};
+  for (let index = 0; index < fields.length; index += 2) {
+    const key = fields[index];
+    const value = fields[index + 1];
+    if (key !== undefined && value !== undefined) {
+      parsed[key] = value;
+    }
+  }
+  return parsed;
+}
+
+function zeroVectorLiteral(dim = 3072): string {
+  return `[${Array.from({ length: dim }, () => '0').join(',')}]`;
 }
 
 function runWorkerOnce(): Promise<{ code: number | null; output: string }> {
@@ -195,6 +214,7 @@ describe('AppController (e2e)', () => {
   let dataSource: DataSource;
   let fakeOAuthProvider: FakeOAuthProvider;
   let redis: Redis;
+  let sessionRedis: Redis;
 
   beforeAll(async () => {
     await ensureFakeGcsBucket();
@@ -205,6 +225,13 @@ describe('AppController (e2e)', () => {
     });
     await redis.connect();
     await redis.del(analysisStream);
+    await redis.del(feedbackStream);
+    sessionRedis = new Redis('redis://localhost:6380/0', {
+      enableReadyCheck: false,
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+    });
+    await sessionRedis.connect();
 
     fakeOAuthProvider = new FakeOAuthProvider();
     const moduleRef = await Test.createTestingModule({
@@ -220,7 +247,13 @@ describe('AppController (e2e)', () => {
     dataSource = app.get(DataSource);
     await dataSource.runMigrations();
     await dataSource.query(
-      'TRUNCATE TABLE weakness_flags, session_metrics, sessions, oauth_identities, auth_events, token_families, users RESTART IDENTITY CASCADE',
+      [
+        'TRUNCATE TABLE',
+        'feedback_citations, feedback, kb_chunks, kb_documents,',
+        'weakness_flags, session_metrics, sessions, oauth_identities,',
+        'auth_events, token_families, users',
+        'RESTART IDENTITY CASCADE',
+      ].join(' '),
     );
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
@@ -230,13 +263,17 @@ describe('AppController (e2e)', () => {
     if (redis !== undefined) {
       await redis.quit();
     }
+    if (sessionRedis !== undefined) {
+      await sessionRedis.quit();
+    }
     if (app !== undefined) {
       await app.close();
     }
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     fakeOAuthProvider.reset();
+    await sessionRedis.flushdb();
   });
 
   async function queryRows<T extends Record<string, unknown>>(
@@ -249,8 +286,12 @@ describe('AppController (e2e)', () => {
   }
 
   async function registerAndLogin(emailPrefix: string): Promise<AuthSession> {
-    const agent = request.agent(baseUrl);
     const email = `${emailPrefix}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
+    return registerAndLoginEmail(email);
+  }
+
+  async function registerAndLoginEmail(email: string): Promise<AuthSession> {
+    const agent = request.agent(baseUrl);
     const password = 'correct-horse-battery-staple';
 
     await agent.post('/v1/auth/register').send({ email, password }).expect(201);
@@ -828,6 +869,198 @@ describe('AppController (e2e)', () => {
       code: 400,
       data: null,
     });
+  });
+
+  it('reads grounded feedback, enqueues regeneration, restricts KB reindex, and enforces ownership', async () => {
+    await redis.del(feedbackStream);
+    const owner = await registerAndLogin('feedback-owner');
+    const other = await registerAndLogin('feedback-other');
+    const admin = await registerAndLoginEmail(ragAdminEmail);
+    const sessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-1',
+      createdAt: new Date('2026-01-04T00:00:00.000Z'),
+      userId: owner.userId,
+    });
+    const otherSessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-1',
+      createdAt: new Date('2026-01-05T00:00:00.000Z'),
+      userId: other.userId,
+    });
+
+    const missingFeedback = await request(baseUrl)
+      .get(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+
+    expect(missingFeedback.body).toMatchObject({
+      code: 200,
+      data: null,
+      message: 'ok',
+    });
+
+    await request(baseUrl)
+      .get(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${other.accessToken}`)
+      .expect(404);
+
+    const enqueueResponse = await request(baseUrl)
+      .post(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ force: true })
+      .expect(202);
+
+    expect(enqueueResponse.body).toMatchObject({
+      code: 202,
+      data: {
+        entryId: expect.any(String),
+        status: 'queued',
+      },
+      message: 'ok',
+    });
+    await expect(redis.xlen(feedbackStream)).resolves.toBe(1);
+    const feedbackEntries = await redis.xrange(feedbackStream, '-', '+');
+    const feedbackPayload = parseStreamFields(feedbackEntries[0][1]);
+    expect(feedbackPayload).toMatchObject({
+      force: 'true',
+      sessionId,
+      type: 'feedback',
+      userId: owner.userId,
+    });
+
+    await request(baseUrl)
+      .post(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${other.accessToken}`)
+      .send({})
+      .expect(404);
+
+    const deniedReindex = await request(baseUrl)
+      .post('/v1/kb/reindex')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({})
+      .expect(403);
+
+    expect(deniedReindex.body).toMatchObject({
+      code: 403,
+      data: null,
+    });
+
+    const reindexResponse = await request(baseUrl)
+      .post('/v1/kb/reindex')
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({})
+      .expect(202);
+
+    expect(reindexResponse.body).toMatchObject({
+      code: 202,
+      data: {
+        entryId: expect.any(String),
+        status: 'queued',
+      },
+      message: 'ok',
+    });
+    await expect(redis.xlen(feedbackStream)).resolves.toBe(2);
+    const reindexEntries = await redis.xrange(feedbackStream, '-', '+');
+    const reindexPayload = parseStreamFields(reindexEntries[1][1]);
+    expect(reindexPayload).toMatchObject({
+      type: 'reindex',
+      userId: admin.userId,
+    });
+
+    const documentId = randomUUID();
+    const chunkId = randomUUID();
+    const feedbackId = randomUUID();
+    await dataSource.query(
+      `
+        INSERT INTO kb_documents (id, source_path, title, type, content_hash)
+        VALUES ($1, 'breath.md', 'Breath', 'technique', $2)
+      `,
+      [documentId, 'd'.repeat(64)],
+    );
+    await dataSource.query(
+      `
+        INSERT INTO kb_chunks (
+          id, doc_id, chunk_index, content, content_hash, embedding, embedding_model
+        )
+        VALUES ($1, $2, 0, $3, $4, $5::vector, 'text-embedding-3-large')
+      `,
+      [
+        chunkId,
+        documentId,
+        '호흡 압력을 낮게 유지하고 조용한 어택으로 시작하세요.',
+        'c'.repeat(64),
+        zeroVectorLiteral(),
+      ],
+    );
+    await dataSource.query(
+      `
+        INSERT INTO feedback (id, session_id, body, model, status, flags_hash)
+        VALUES ($1, $2, $3, 'gemini-2.5-flash', 'grounded', $4)
+      `,
+      [feedbackId, sessionId, '호흡 압력을 먼저 안정화하세요.', 'f'.repeat(64)],
+    );
+    await dataSource.query(
+      `
+        INSERT INTO feedback_citations (feedback_id, chunk_id)
+        VALUES ($1, $2)
+      `,
+      [feedbackId, chunkId],
+    );
+
+    const groundedFeedback = await request(baseUrl)
+      .get(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+
+    expect(groundedFeedback.body).toMatchObject({
+      code: 200,
+      data: {
+        body: '호흡 압력을 먼저 안정화하세요.',
+        citations: [
+          {
+            chunkId,
+            docTitle: 'Breath',
+            sourcePath: 'breath.md',
+            snippet: expect.stringContaining('호흡 압력'),
+          },
+        ],
+        flagsHash: 'f'.repeat(64),
+        id: feedbackId,
+        model: 'gemini-2.5-flash',
+        sessionId,
+        status: 'grounded',
+      },
+      message: 'ok',
+    });
+
+    await request(baseUrl)
+      .get(`/v1/sessions/${otherSessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(404);
+  });
+
+  it('rate limits signed upload URL creation through session Redis', async () => {
+    const owner = await registerAndLogin('upload-rate-owner');
+    const payload = { contentType: 'audio/wav', filename: 'limited.wav' };
+
+    for (let index = 0; index < 10; index += 1) {
+      await request(baseUrl)
+        .post('/v1/sessions/upload-url')
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .send(payload)
+        .expect(201);
+    }
+
+    const blocked = await request(baseUrl)
+      .post('/v1/sessions/upload-url')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send(payload)
+      .expect(429);
+
+    expect(blocked.body).toMatchObject({
+      code: 429,
+      data: null,
+    });
+    await expect(sessionRedis.keys('test-sess:throttle:upload:*')).resolves.not.toHaveLength(0);
   });
 
   it('uploads through a signed URL, enqueues analysis, worker stores metrics, and enforces ownership', async () => {

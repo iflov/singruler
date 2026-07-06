@@ -14,6 +14,7 @@ import { buildTypeOrmOptions } from './config/database.config';
 import { validationSchema } from './config/env.validation';
 import { buildPinoConfig } from './config/pino.config';
 import { buildBullConnectionOptions, isFeatureEnabled } from './config/redis.config';
+import { FeedbackModule } from './feedback/feedback.module';
 import { HealthModule } from './health/health.module';
 import { MetricsModule } from './infra/metrics/metrics.module';
 import { QueueModule } from './infra/queue/queue.module';
@@ -76,6 +77,7 @@ const metricsEnabled = isFeatureEnabled(process.env.PROMETHEUS_ENABLED);
     RedisModule,
     AuthModule,
     SessionsModule,
+    FeedbackModule,
     ...(bullmqEnabled && redisEnabled ? [QueueModule] : []),
   ],
   providers: [

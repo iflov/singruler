@@ -9,21 +9,49 @@ export interface AnalysisJobPayload {
   userId: string;
 }
 
+export interface FeedbackJobPayload {
+  force?: boolean;
+  sessionId: string;
+  userId: string;
+}
+
+export interface ReindexJobPayload {
+  userId: string;
+}
+
 @Injectable()
 export class SessionJobsProducer {
-  private readonly streamName: string;
+  private readonly analysisStreamName: string;
+  private readonly feedbackStreamName: string;
 
   constructor(
     private readonly redisService: RedisService,
     configService: ConfigService,
   ) {
-    this.streamName = configService.get<string>('ANALYSIS_STREAM') ?? 'analysis:jobs';
+    this.analysisStreamName = configService.get<string>('ANALYSIS_STREAM') ?? 'analysis:jobs';
+    this.feedbackStreamName = configService.get<string>('FEEDBACK_STREAM') ?? 'feedback:jobs';
   }
 
   async enqueueAnalysis(job: AnalysisJobPayload): Promise<string> {
-    return this.redisService.xAdd(this.streamName, {
+    return this.redisService.xAdd(this.analysisStreamName, {
       objectKey: job.objectKey,
       sessionId: job.sessionId,
+      userId: job.userId,
+    });
+  }
+
+  async enqueueFeedback(job: FeedbackJobPayload): Promise<string> {
+    return this.redisService.xAdd(this.feedbackStreamName, {
+      force: job.force === true ? 'true' : 'false',
+      sessionId: job.sessionId,
+      type: 'feedback',
+      userId: job.userId,
+    });
+  }
+
+  async enqueueReindex(job: ReindexJobPayload): Promise<string> {
+    return this.redisService.xAdd(this.feedbackStreamName, {
+      type: 'reindex',
       userId: job.userId,
     });
   }

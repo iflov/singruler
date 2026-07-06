@@ -37,3 +37,4 @@ process.env.STORAGE_PUBLIC_ENDPOINT = 'http://localhost:4443';
 process.env.SIGNED_URL_TTL_SEC = '900';
 process.env.ANALYSIS_STREAM = 'analysis:jobs';
 process.env.ANALYSIS_GROUP = 'audio-workers';
+process.env.RAG_ADMIN_EMAILS = 'feedback-admin@example.com';
