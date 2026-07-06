@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import logging
+import sys
+import time
+from typing import Any, Mapping
+
+from redis import Redis
+from redis.exceptions import ResponseError
+
+from .config import WorkerConfig, load_config
+from .models import JobOwnershipError
+from .pipeline import generate_feedback
+from .reindex import run as run_reindex
+
+logger = logging.getLogger(__name__)
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    config = load_config()
+    redis_client = Redis.from_url(config.redis_url, decode_responses=True)
+    ensure_consumer_group(redis_client, config)
+
+    while True:
+        reclaimed_count = process_pending(redis_client, config)
+        if reclaimed_count > 0 and config.worker_once:
+            return 0
+
+        messages = redis_client.xreadgroup(
+            groupname=config.group,
+            consumername=config.consumer,
+            streams={config.stream: ">"},
+            count=1,
+            block=config.block_ms,
+        )
+        if not messages:
+            if config.worker_once:
+                logger.info("No feedback jobs available before timeout")
+                return 0
+            continue
+
+        for _stream_name, stream_messages in messages:
+            for message_id, fields in stream_messages:
+                process_message(redis_client, config, message_id, fields)
+                if config.worker_once:
+                    return 0
+
+
+def ensure_consumer_group(redis_client: Redis, config: WorkerConfig) -> None:
+    try:
+        redis_client.xgroup_create(config.stream, config.group, id="$", mkstream=True)
+        logger.info("Created Redis consumer group %s on %s", config.group, config.stream)
+    except ResponseError as error:
+        if "BUSYGROUP" not in str(error):
+            raise
+
+
+def process_pending(redis_client: Redis, config: WorkerConfig) -> int:
+    next_start_id, reclaimed_messages = xautoclaim(redis_client, config)
+    reclaimed_count = 0
+
+    if reclaimed_messages:
+        logger.info(
+            "Reclaimed %d pending feedback jobs next_start_id=%s",
+            len(reclaimed_messages),
+            next_start_id,
+        )
+
+    for message_id, fields in reclaimed_messages:
+        delivery_count = get_delivery_count(redis_client, config, message_id, fields)
+        if delivery_count > config.max_retries:
+            move_to_dlq(redis_client, config, message_id, fields, delivery_count)
+        else:
+            process_message(redis_client, config, message_id, fields)
+        reclaimed_count += 1
+
+    return reclaimed_count
+
+
+def xautoclaim(
+    redis_client: Redis,
+    config: WorkerConfig,
+) -> tuple[str, list[tuple[str, dict[str, str]]]]:
+    claimed = redis_client.xautoclaim(
+        config.stream,
+        config.group,
+        config.consumer,
+        min_idle_time=config.xautoclaim_min_idle_ms,
+        start_id="0-0",
+        count=config.reclaim_count,
+    )
+    next_start_id = str(claimed[0])
+    messages = [(str(message_id), dict(fields)) for message_id, fields in claimed[1]]
+    return next_start_id, messages
+
+
+def get_delivery_count(
+    redis_client: Redis,
+    config: WorkerConfig,
+    message_id: str,
+    fields: Mapping[str, str],
+) -> int:
+    field_delivery_count = fields.get("delivery_count")
+    if field_delivery_count is not None:
+        return int(field_delivery_count)
+
+    pending_rows: list[dict[str, Any]] = redis_client.xpending_range(
+        config.stream,
+        config.group,
+        min=message_id,
+        max=message_id,
+        count=1,
+    )
+    if not pending_rows:
+        return 1
+
+    delivery_count = pending_rows[0].get("times_delivered")
+    return int(delivery_count) if delivery_count is not None else 1
+
+
+def move_to_dlq(
+    redis_client: Redis,
+    config: WorkerConfig,
+    message_id: str,
+    fields: Mapping[str, str],
+    delivery_count: int,
+) -> None:
+    redis_client.xadd(
+        config.dlq_stream,
+        {
+            **fields,
+            "deliveryCount": str(delivery_count),
+            "failedReason": "max_retries_exceeded",
+            "originalMessageId": message_id,
+        },
+    )
+    redis_client.xack(config.stream, config.group, message_id)
+    logger.warning(
+        "Moved feedback job %s to %s after %d deliveries",
+        message_id,
+        config.dlq_stream,
+        delivery_count,
+    )
+
+
+def process_message(
+    redis_client: Redis,
+    config: WorkerConfig,
+    message_id: str,
+    fields: Mapping[str, str],
+) -> None:
+    started_at = time.monotonic()
+    job_type = fields.get("type")
+    try:
+        if job_type == "feedback":
+            session_id = fields.get("sessionId")
+            user_id = fields.get("userId")
+            if session_id is None or user_id is None:
+                raise ValueError("Feedback job is missing sessionId or userId")
+            force = fields.get("force", "false").lower() in {"1", "true", "yes", "on"}
+            result = generate_feedback(config, session_id, force=force, user_id=user_id)
+            logger.info("Generated feedback for session %s status=%s", session_id, result.status)
+        elif job_type == "reindex":
+            report = run_reindex(config)
+            logger.info(
+                "Reindexed KB docs=%d changed=%d chunks=%d embedded=%d deleted=%d",
+                report.documents_seen,
+                report.documents_changed,
+                report.chunks_seen,
+                report.chunks_embedded,
+                report.documents_deleted,
+            )
+        else:
+            raise ValueError(f"Unsupported feedback job type: {job_type!r}")
+        redis_client.xack(config.stream, config.group, message_id)
+    except JobOwnershipError:
+        logger.warning("Rejected feedback job %s because userId did not own session", message_id)
+        redis_client.xack(config.stream, config.group, message_id)
+    except Exception:
+        logger.exception("Failed to process feedback job %s", message_id)
+        if config.worker_once:
+            raise
+    finally:
+        logger.debug("Feedback job %s finished in %.3fs", message_id, time.monotonic() - started_at)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+

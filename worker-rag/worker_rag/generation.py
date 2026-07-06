@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Protocol
+
+from .config import GENERATION_MODEL, WorkerConfig
+from .models import Chunk, GenerationResult, WeaknessFlag
+
+_JSON_FENCE_PREFIX = re.compile(r"^```[a-zA-Z0-9]*\n?")
+_JSON_FENCE_SUFFIX = re.compile(r"\n?```$")
+
+
+class GenerationPort(Protocol):
+    def generate(
+        self,
+        *,
+        system_prompt: str,
+        context: list[Chunk],
+        flags: list[WeaknessFlag],
+    ) -> GenerationResult:
+        """Generate grounded feedback and cite retrieved chunk ids."""
+
+
+class FakeGeneration:
+    def __init__(self, cited_chunk_ids: list[str] | None = None, body: str | None = None) -> None:
+        self.cited_chunk_ids = cited_chunk_ids
+        self.body = body
+        self.calls = 0
+
+    def generate(
+        self,
+        *,
+        system_prompt: str,
+        context: list[Chunk],
+        flags: list[WeaknessFlag],
+    ) -> GenerationResult:
+        del system_prompt, flags
+        self.calls += 1
+        cited = self.cited_chunk_ids
+        if cited is None:
+            cited = [context[0].id] if context else []
+        return GenerationResult(
+            body=self.body or "검색된 근거를 바탕으로 호흡과 피치 안정성을 먼저 점검하세요.",
+            cited_chunk_ids=list(cited),
+        )
+
+
+class VertexGemini:
+    def __init__(
+        self,
+        *,
+        project: str | None,
+        location: str | None,
+        model: str = GENERATION_MODEL,
+    ) -> None:
+        if project is None:
+            raise ValueError("VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT is required")
+
+        from google import genai
+        from google.genai import types
+
+        self.client = genai.Client(vertexai=True, project=project, location=location)
+        self.model = model
+        # Force raw JSON output so the response is machine-parseable instead of
+        # relying on the model to avoid ```json prose fences.
+        self._response_config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+        )
+
+    def generate(
+        self,
+        *,
+        system_prompt: str,
+        context: list[Chunk],
+        flags: list[WeaknessFlag],
+    ) -> GenerationResult:
+        response = self.client.models.generate_content(
+            config=self._response_config,
+            contents=_build_prompt(system_prompt, context, flags),
+            model=self.model,
+        )
+        return parse_generation_payload(getattr(response, "text", "") or "")
+
+
+def parse_generation_payload(text: str) -> GenerationResult:
+    """Parse a model response into a GenerationResult.
+
+    Tolerates ```json code fences even though response_mime_type asks for raw
+    JSON, so a real Gemini response that wraps its output does not silently fail
+    the whole feedback job.
+    """
+    cleaned = _strip_json_fence(text)
+    try:
+        payload = json.loads(cleaned)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Gemini response was not valid JSON: {error}") from error
+    if not isinstance(payload, dict):
+        raise ValueError("Gemini response must be a JSON object")
+    body = payload.get("body")
+    cited_chunk_ids = payload.get("cited_chunk_ids")
+    if not isinstance(body, str) or not isinstance(cited_chunk_ids, list):
+        raise ValueError("Gemini response must contain body and cited_chunk_ids")
+    return GenerationResult(
+        body=body,
+        cited_chunk_ids=[str(chunk_id) for chunk_id in cited_chunk_ids],
+    )
+
+
+def _strip_json_fence(text: str) -> str:
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    stripped = _JSON_FENCE_PREFIX.sub("", stripped)
+    return _JSON_FENCE_SUFFIX.sub("", stripped).strip()
+
+
+def build_generation_port(config: WorkerConfig) -> GenerationPort:
+    if config.fake_providers:
+        return FakeGeneration()
+    return VertexGemini(
+        location=config.vertex_location,
+        model=config.generation_model,
+        project=config.vertex_project,
+    )
+
+
+def _build_prompt(system_prompt: str, context: list[Chunk], flags: list[WeaknessFlag]) -> str:
+    context_json = [
+        {
+            "chunk_id": chunk.id,
+            "content": chunk.content,
+            "source_path": chunk.source_path,
+            "title": chunk.doc_title,
+        }
+        for chunk in context
+    ]
+    flags_json = [
+        {"evidence": flag.evidence, "severity": flag.severity, "tag": flag.tag}
+        for flag in flags
+    ]
+    return "\n\n".join(
+        [
+            system_prompt,
+            "Return strict JSON: {\"body\": string, \"cited_chunk_ids\": string[]}.",
+            "Only cite chunk_id values from the retrieved context.",
+            f"weakness_flags={json.dumps(flags_json, ensure_ascii=False, sort_keys=True)}",
+            f"context={json.dumps(context_json, ensure_ascii=False, sort_keys=True)}",
+        ]
+    )
+
