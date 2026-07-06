@@ -1,0 +1,11 @@
+groups:
+  - name: singruler-backup
+    rules:
+      - alert: KubernetesCronJobFailed
+        expr: max_over_time(kube_job_failed{namespace="vocal-log", job_name=~"pg-backup.*", condition="true"}[30m]) == 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: SingRuler pg-backup CronJob failed
+          description: The pg-backup CronJob produced a failed Kubernetes Job in the last 30 minutes.

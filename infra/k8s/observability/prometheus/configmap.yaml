@@ -9,6 +9,9 @@ data:
       scrape_interval: 15s
       evaluation_interval: 15s
 
+    rule_files:
+      - backup-alert.yaml
+
     scrape_configs:
       - job_name: api
         metrics_path: /v1/system/metrics
@@ -21,7 +24,24 @@ data:
           - targets:
               - worker-audio.default.svc.cluster.local:8001
 
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets:
+              - kube-state-metrics.observability.svc.cluster.local:8080
+
       - job_name: prometheus
         static_configs:
           - targets:
               - localhost:9090
+  backup-alert.yaml: |
+    groups:
+      - name: singruler-backup
+        rules:
+          - alert: KubernetesCronJobFailed
+            expr: max_over_time(kube_job_failed{namespace="vocal-log", job_name=~"pg-backup.*", condition="true"}[30m]) == 1
+            for: 0m
+            labels:
+              severity: critical
+            annotations:
+              summary: SingRuler pg-backup CronJob failed
+              description: The pg-backup CronJob produced a failed Kubernetes Job in the last 30 minutes.

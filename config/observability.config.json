@@ -3,6 +3,7 @@
     "jobName": "app",
     "metricsPath": "/v1/system/metrics",
     "scrapeTarget": "app:3000",
+    "ruleFiles": ["rules/*.yaml"],
     "additionalScrapeJobs": [
       {
         "jobName": "worker-audio",

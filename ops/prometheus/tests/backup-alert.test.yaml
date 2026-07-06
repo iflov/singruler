@@ -1,0 +1,32 @@
+rule_files:
+  - ../rules/backup-alert.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="vocal-log", job_name="pg-backup-1782380000", condition="true"}'
+        values: '1+0x31'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubernetesCronJobFailed
+        exp_alerts:
+          - exp_labels:
+              alertname: KubernetesCronJobFailed
+              condition: 'true'
+              job_name: pg-backup-1782380000
+              namespace: vocal-log
+              severity: critical
+            exp_annotations:
+              summary: SingRuler pg-backup CronJob failed
+              description: The pg-backup CronJob produced a failed Kubernetes Job in the last 30 minutes.
+
+  - interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="vocal-log", job_name="pg-backup-1782380001", condition="false"}'
+        values: '1+0x31'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubernetesCronJobFailed
+        exp_alerts: []

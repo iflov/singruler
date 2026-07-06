@@ -164,6 +164,7 @@ services:
       - '${PROMETHEUS_HOST_PORT:-9090}:9090'
     volumes:
       - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/prometheus/rules:/etc/prometheus/rules:ro
 
   grafana:
     image: grafana/grafana:11.6

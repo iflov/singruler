@@ -51,12 +51,16 @@ function renderPrometheusConfig(): string {
     `          - ${job.scrapeTarget}`,
     '',
   ]);
+  const ruleFiles = observabilityConfig.prometheus.ruleFiles ?? [];
 
   return [
     'global:',
     '  scrape_interval: 15s',
     '  evaluation_interval: 15s',
     '',
+    ...(ruleFiles.length === 0
+      ? []
+      : ['rule_files:', ...ruleFiles.map((ruleFile) => `  - ${ruleFile}`), '']),
     'scrape_configs:',
     `  - job_name: ${observabilityConfig.prometheus.jobName}`,
     `    metrics_path: ${observabilityConfig.prometheus.metricsPath}`,

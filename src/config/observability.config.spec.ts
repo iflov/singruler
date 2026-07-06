@@ -6,6 +6,7 @@ describe('observabilityConfig', () => {
     expect(observabilityConfig.prometheus.jobName).toBe('app');
     expect(observabilityConfig.prometheus.metricsPath).toBe('/v1/system/metrics');
     expect(observabilityConfig.prometheus.scrapeTarget).toBe('app:3000');
+    expect(observabilityConfig.prometheus.ruleFiles).toEqual(['rules/*.yaml']);
     expect(observabilityConfig.prometheus.additionalScrapeJobs).toEqual([
       {
         jobName: 'worker-audio',

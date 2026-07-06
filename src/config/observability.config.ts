@@ -10,6 +10,7 @@ interface ObservabilityConfigShape {
     }>;
     jobName: string;
     metricsPath: string;
+    ruleFiles?: string[];
     scrapeTarget: string;
   };
   grafana: {
