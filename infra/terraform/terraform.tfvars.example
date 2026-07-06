@@ -1,0 +1,5 @@
+project_id         = "singruler-prod"
+region             = "asia-northeast3"
+cluster_name       = "singruler-gke"
+audio_bucket_name  = "singruler-prod-audio"
+backup_bucket_name = "singruler-prod-backup"
