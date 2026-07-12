@@ -147,7 +147,7 @@ function zeroVectorLiteral(dim = 3072): string {
 
 function runWorkerOnce(): Promise<{ code: number | null; output: string }> {
   const worker = spawn(resolvePythonBin(), ['-m', 'worker_audio'], {
-    cwd: process.cwd(),
+    cwd: join(process.cwd(), 'worker-audio'),
     env: {
       ...process.env,
       ANALYSIS_GROUP: analysisGroup,
@@ -1121,8 +1121,8 @@ describe('AppController (e2e)', () => {
     await expect(redis.xlen(analysisStream)).resolves.toBe(streamLengthBeforeConfirm + 1);
 
     const workerResult = await workerResultPromise;
-    expect(workerResult.code).toBe(0);
     expect(workerResult.output).toContain('Analyzed session');
+    expect(workerResult.code).toBe(0);
 
     const pending = await redis.xpending(analysisStream, analysisGroup);
     expect(pending[0]).toBe(0);
