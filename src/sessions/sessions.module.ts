@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { AnalysisOutboxPublisher } from '../infra/outbox/analysis-outbox.publisher';
+import { OutboxEvent } from '../infra/outbox/entities/outbox-event.entity';
 import { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
 import { StorageModule } from '../storage/storage.module';
 import { Session } from './entities/session.entity';
@@ -15,8 +17,12 @@ import { TrendsService } from './trends.service';
 
 @Module({
   controllers: [SessionsController, TrendsController],
-  imports: [TypeOrmModule.forFeature([Session, SessionMetric, WeaknessFlag]), StorageModule],
+  imports: [
+    TypeOrmModule.forFeature([Session, SessionMetric, WeaknessFlag, OutboxEvent]),
+    StorageModule,
+  ],
   providers: [
+    AnalysisOutboxPublisher,
     SessionMetricRepository,
     SessionRepository,
     SessionsService,

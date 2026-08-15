@@ -7,6 +7,7 @@ import type {
 } from './types';
 
 const ACTIVE_SESSION_STATUSES = new Set(['pending', 'uploaded', 'processing']);
+export const MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 export function shouldPollSessions(sessions: SessionResponse[] | undefined): boolean {
   return sessions?.some((session) => ACTIVE_SESSION_STATUSES.has(session.status)) ?? false;
@@ -17,6 +18,9 @@ export async function uploadAudioFile(file: File): Promise<SessionResponse> {
   if (!contentType.startsWith('audio/')) {
     throw new Error('오디오 파일만 업로드할 수 있습니다.');
   }
+  if (file.size <= 0 || file.size > MAX_AUDIO_UPLOAD_BYTES) {
+    throw new Error('음원 파일은 50 MiB 이하여야 합니다.');
+  }
 
   const upload = await apiFetch<UploadUrlResponse>('/v1/sessions/upload-url', {
     body: JSON.stringify({ contentType, filename: file.name }),
@@ -25,7 +29,11 @@ export async function uploadAudioFile(file: File): Promise<SessionResponse> {
   });
   const uploadResponse = await fetch(upload.uploadUrl, {
     body: file,
-    headers: { 'content-type': contentType },
+    headers: {
+      'content-type': contentType,
+      'x-goog-content-length-range': `1,${MAX_AUDIO_UPLOAD_BYTES}`,
+      'x-goog-if-generation-match': '0',
+    },
     method: 'PUT',
   });
 

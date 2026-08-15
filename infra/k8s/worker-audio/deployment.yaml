@@ -52,6 +52,8 @@ spec:
               value: '300000'
             - name: XAUTOCLAIM_COUNT
               value: '10'
+            - name: MAX_AUDIO_DURATION_S
+              value: '600'
             - name: GCS_BUCKET
               valueFrom:
                 configMapKeyRef:

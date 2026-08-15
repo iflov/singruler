@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 from typing import Mapping
 
 import pytest
 
-from worker_audio.__main__ import process_pending
+from worker_audio.__main__ import process_message, process_pending
 from worker_audio.config import WorkerConfig
 
 
@@ -114,6 +115,11 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
         delivery_count=4,
     )
     processed: list[str] = []
+    failed_sessions: list[str] = []
+    monkeypatch.setattr(
+        "worker_audio.__main__.mark_failed",
+        lambda _config, session_id: failed_sessions.append(session_id),
+    )
     monkeypatch.setattr(
         "worker_audio.__main__.process_message",
         lambda *_args: processed.append("called"),
@@ -121,6 +127,7 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
 
     assert process_pending(redis, make_config(max_retries=3)) == 1
     assert processed == []
+    assert failed_sessions == ["session-2"]
     assert redis.acked == [("analysis:jobs", "audio-workers", "1782379900000-1")]
     assert redis.dlq_entries == [
         (
@@ -147,6 +154,49 @@ def test_process_pending_ignores_empty_reclaim_result(
 
     assert process_pending(redis, make_config()) == 0
     assert redis.dlq_entries == []
+    assert redis.acked == []
+
+
+def test_process_message_acks_completed_outbox_duplicate_without_reanalysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = FakeRedis()
+    monkeypatch.setattr("worker_audio.__main__.is_analysis_job_completed", lambda *_args: True)
+    monkeypatch.setattr(
+        "worker_audio.__main__.mark_processing",
+        lambda *_args: pytest.fail("completed event must not be analyzed again"),
+    )
+
+    process_message(
+        redis,
+        make_config(),
+        "1782379900000-2",
+        {"objectKey": "audio.wav", "outboxId": "outbox-1", "sessionId": "session-1"},
+    )
+
+    assert redis.acked == [("analysis:jobs", "audio-workers", "1782379900000-2")]
+
+
+def test_transient_failure_stays_retryable_instead_of_marking_session_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redis = FakeRedis()
+    config = replace(make_config(), worker_once=False)
+    monkeypatch.setattr("worker_audio.__main__.is_analysis_job_completed", lambda *_args: False)
+    monkeypatch.setattr("worker_audio.__main__.mark_processing", lambda *_args: None)
+    monkeypatch.setattr("worker_audio.__main__.analyze", lambda *_args: (_ for _ in ()).throw(IOError("gcs down")))
+    monkeypatch.setattr(
+        "worker_audio.__main__.mark_failed",
+        lambda *_args: pytest.fail("retryable failure must not become terminal"),
+    )
+
+    process_message(
+        redis,
+        config,
+        "1782379900000-3",
+        {"objectKey": "audio.wav", "outboxId": "outbox-2", "sessionId": "session-2"},
+    )
+
     assert redis.acked == []
 
 

@@ -15,8 +15,10 @@
 - `XADD`로 적재, consumer group의 `XACK`/pending list로 **ack·재시도·DLQ**를 직접 구현.
 - 스트림 분리: `analysis:jobs`(오디오 분석) / `feedback:jobs`(RAG 피드백 생성).
 - 저장소는 ADR-005의 **`redis-queue`** 인스턴스(세션·캐시와 분리).
+- 분석 enqueue는 세션 상태와 **transactional outbox** 이벤트를 Postgres에 함께 저장한 뒤 publisher가 Streams로 전달한다. 전달은 at-least-once이며 `outboxId` 처리 영수증으로 완료된 중복을 ACK한다.
 
 근거:
+
 - **언어 중립**: BullMQ는 Node 전용이라 Python이 native 소비 불가. Redis Streams는 언어 중립.
 - **추가 인프라 0**: Redis가 이미 스택에 있음.
 - **분산처리 학습**: ack/retry/DLQ를 직접 구현하는 게 오히려 역량 증명.
@@ -32,6 +34,7 @@
 ## 트레이드오프 (감수하는 것)
 
 - Streams는 완전한 브로커가 아니라 **DLQ·claim 로직(XAUTOCLAIM)을 직접 구현**해야 함. → 추가 인프라 0 + 분산처리 이해 증명으로 상쇄.
+- publisher가 XADD 후 outbox 완료 표시 전에 죽으면 중복 전달될 수 있다. 워커의 DB 효과와 `analysis_job_receipts`를 한 트랜잭션에 저장해 중복의 최종 효과를 멱등하게 유지한다.
 
 ## 한 줄 요약 (면접용)
 

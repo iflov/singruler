@@ -6,7 +6,7 @@ resource "google_storage_bucket" "audio" {
   cors {
     origin          = ["https://${var.web_domain}"]
     method          = ["GET", "HEAD", "PUT"]
-    response_header = ["Content-Type", "ETag"]
+    response_header = ["Content-Type", "ETag", "x-goog-content-length-range", "x-goog-if-generation-match"]
     max_age_seconds = 3600
   }
 

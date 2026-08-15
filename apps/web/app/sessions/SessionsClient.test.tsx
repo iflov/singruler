@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FeedbackResponse, SessionResponse } from '../../lib/types';
 import { SessionsClient } from './SessionsClient';
@@ -83,8 +83,12 @@ const feedback: FeedbackResponse = {
 };
 
 describe('SessionsClient', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
-    mocks.apiFetch.mockReset().mockResolvedValue([analyzedSession]);
+    mocks.apiFetch.mockReset().mockResolvedValue({ items: [analyzedSession], nextCursor: null });
     mocks.getFeedback.mockReset().mockResolvedValue(feedback);
     mocks.enqueueFeedback.mockReset().mockResolvedValue({ entryId: 'entry-1', status: 'queued' });
     mocks.uploadAudioFile.mockReset();
@@ -107,5 +111,28 @@ describe('SessionsClient', () => {
     expect(screen.getByText('Breath')).toBeVisible();
     expect(screen.getByText('breath.md')).toBeVisible();
     expect(screen.getByText('조용한 어택으로 시작하세요.')).toBeVisible();
+  });
+
+  it('restores feedback retry after a worker timeout', async () => {
+    mocks.getFeedback.mockResolvedValue(null);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SessionsClient />
+      </QueryClientProvider>,
+    );
+    const button = await screen.findByRole('button', { name: '피드백 생성' });
+    vi.useFakeTimers();
+
+    fireEvent.click(button);
+    await act(async () => Promise.resolve());
+    expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1');
+    await act(() => {
+      vi.advanceTimersByTime(120_000);
+      return Promise.resolve();
+    });
+
+    expect(screen.getByText(/생성 시간이 초과/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
   });
 });

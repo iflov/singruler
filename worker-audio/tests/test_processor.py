@@ -29,6 +29,12 @@ def wav_bytes(samples: np.ndarray) -> bytes:
 
 
 class ProcessorTest(unittest.TestCase):
+    def test_rejects_audio_longer_than_configured_limit_before_analysis(self) -> None:
+        samples = np.zeros(int(SAMPLE_RATE * DURATION_S), dtype=np.float32)
+
+        with self.assertRaisesRegex(ValueError, "Audio duration exceeds 1 seconds"):
+            analyze_audio_bytes(wav_bytes(samples), max_duration_s=1.0)
+
     def test_sine_wave_has_duration_and_voiced_ratio_near_one(self) -> None:
         t = np.arange(int(SAMPLE_RATE * DURATION_S)) / SAMPLE_RATE
         samples = 0.5 * np.sin(2 * math.pi * 440 * t)

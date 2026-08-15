@@ -10,6 +10,7 @@ HOP_MS = 16
 FMIN_HZ = 65.0
 FMAX_HZ = 1047.0
 MIN_VOICED_FRAMES = 3
+MAX_AUDIO_DURATION_S = 600.0
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class WorkerConfig:
     max_retries: int
     dlq_stream: str
     reclaim_count: int
+    max_audio_duration_s: float = MAX_AUDIO_DURATION_S
 
 
 def _optional_env(name: str) -> str | None:
@@ -64,4 +66,5 @@ def load_config() -> WorkerConfig:
         max_retries=int(os.getenv("ANALYSIS_MAX_RETRIES", "3")),
         dlq_stream=os.getenv("ANALYSIS_DLQ_STREAM", "analysis:dlq"),
         reclaim_count=int(os.getenv("XAUTOCLAIM_COUNT", "10")),
+        max_audio_duration_s=float(os.getenv("MAX_AUDIO_DURATION_S", str(MAX_AUDIO_DURATION_S))),
     )

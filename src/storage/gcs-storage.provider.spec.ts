@@ -80,8 +80,34 @@ describe('GcsStorageProvider', () => {
       action: 'write',
       contentType: 'audio/webm',
       expires: new Date('2026-07-01T00:15:00.000Z'),
+      extensionHeaders: {
+        'x-goog-content-length-range': '1,52428800',
+        'x-goog-if-generation-match': '0',
+      },
       version: 'v4',
     });
+  });
+
+  it('reads object metadata and maps storage 404 to a missing object', async () => {
+    const provider = new GcsStorageProvider(createConfig({ GCS_BUCKET: 'prod-bucket' }));
+    const getMetadata = jest
+      .fn()
+      .mockResolvedValueOnce([{ contentType: 'audio/wav', size: '1024' }])
+      .mockRejectedValueOnce({ code: 404 });
+    const storage = Reflect.get(provider, 'storage') as {
+      bucket: (name: string) => {
+        file: (key: string) => { getMetadata: typeof getMetadata };
+      };
+    };
+    jest.spyOn(storage, 'bucket').mockReturnValue({
+      file: jest.fn().mockReturnValue({ getMetadata }),
+    });
+
+    await expect(provider.getObjectMetadata('recording.wav')).resolves.toEqual({
+      contentLength: 1024,
+      contentType: 'audio/wav',
+    });
+    await expect(provider.getObjectMetadata('missing.wav')).resolves.toBeNull();
   });
 
   it('uses read-only V4 signing for production downloads', async () => {

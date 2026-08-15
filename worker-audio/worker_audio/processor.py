@@ -6,7 +6,7 @@ import io
 import numpy as np
 import soundfile as sf
 
-from .config import ANALYZER_VERSION, MIN_VOICED_FRAMES, WorkerConfig
+from .config import ANALYZER_VERSION, MAX_AUDIO_DURATION_S, MIN_VOICED_FRAMES, WorkerConfig
 from .pitch import PitchExtractor, PyinPitchExtractor
 from .storage import download_object
 
@@ -34,14 +34,19 @@ class AudioMetrics:
 
 def analyze(config: WorkerConfig, object_key: str) -> AudioMetrics:
     audio_bytes = download_object(config, object_key)
-    return analyze_audio_bytes(audio_bytes)
+    return analyze_audio_bytes(audio_bytes, max_duration_s=config.max_audio_duration_s)
 
 
 def analyze_audio_bytes(
     audio_bytes: bytes,
     pitch_extractor: PitchExtractor | None = None,
+    *,
+    max_duration_s: float = MAX_AUDIO_DURATION_S,
 ) -> AudioMetrics:
     with sf.SoundFile(io.BytesIO(audio_bytes)) as audio_file:
+        encoded_duration_s = float(audio_file.frames / audio_file.samplerate)
+        if encoded_duration_s > max_duration_s:
+            raise ValueError(f"Audio duration exceeds {max_duration_s:g} seconds")
         samples = audio_file.read(dtype="float32", always_2d=True)
         sample_rate = audio_file.samplerate
 

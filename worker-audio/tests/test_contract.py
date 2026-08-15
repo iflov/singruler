@@ -130,7 +130,7 @@ def test_save_metrics_and_flags_upsert_overwrites_new_pitch_columns(
         ),
     ]
 
-    save_metrics_and_flags(config, "session-id", metrics, flags)
+    save_metrics_and_flags(config, "session-id", metrics, flags, outbox_id="outbox-id")
 
     upsert_sql, params = recorder.statements[0]
     assert "INSERT INTO session_metrics" in upsert_sql
@@ -163,6 +163,10 @@ def test_save_metrics_and_flags_upsert_overwrites_new_pitch_columns(
     status_sql, status_params = recorder.statements[3]
     assert "status = 'analyzed'" in status_sql
     assert status_params == ("session-id",)
+
+    receipt_sql, receipt_params = recorder.statements[4]
+    assert "INSERT INTO analysis_job_receipts" in receipt_sql
+    assert receipt_params == ("outbox-id",)
 
 
 def test_save_metrics_and_flags_deletes_orphan_flags_when_none_remain(

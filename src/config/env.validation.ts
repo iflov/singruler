@@ -111,6 +111,10 @@ export const validationSchema = Joi.object({
     .allow('')
     .default(''),
   SIGNED_URL_TTL_SEC: Joi.number().integer().positive().default(900),
+  MAX_AUDIO_UPLOAD_BYTES: Joi.number()
+    .integer()
+    .positive()
+    .default(50 * 1024 * 1024),
   ANALYSIS_STREAM: Joi.string().default('analysis:jobs'),
   ANALYSIS_GROUP: Joi.string().default('audio-workers'),
   FEEDBACK_STREAM: Joi.string().default('feedback:jobs'),

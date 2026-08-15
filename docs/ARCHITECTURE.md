@@ -42,9 +42,9 @@ flowchart TB
 ## 업로드 → 분석 → 피드백
 
 1. 웹이 `POST /v1/sessions/upload-url`로 사용자 소유 세션과 Signed URL을 받는다.
-2. 브라우저가 API를 거치지 않고 오디오를 GCS에 PUT한 뒤 `POST /v1/sessions`로 완료를 확인한다.
-3. API가 `analysis:jobs`에 XADD하고, `worker-audio`가 consumer group으로 읽는다.
-4. 워커가 pYIN 지표와 `weakness_flags`를 같은 트랜잭션 경계에서 저장하고 ACK한다. 실패한 pending job은 reclaim 후 DLQ로 보낸다.
+2. 브라우저가 API를 거치지 않고 최대 50 MiB 오디오를 GCS에 단일 사용 PUT한 뒤 `POST /v1/sessions`로 완료를 확인한다. API는 GCS metadata의 크기와 content type을 다시 검증한다.
+3. API가 세션의 `uploaded` 전이와 `analysis.requested` outbox 이벤트를 한 Postgres 트랜잭션에 저장한다. publisher는 이벤트를 `analysis:jobs`에 XADD하고 실패 시 backoff 재시도한다.
+4. `worker-audio`가 consumer group으로 읽어 최대 10분 오디오의 pYIN 지표와 `weakness_flags`, outbox 처리 영수증을 같은 트랜잭션 경계에서 저장하고 ACK한다. transient 실패는 reclaim하고 재시도 소진 후에만 세션을 `failed`로 전이해 DLQ로 보낸다.
 5. 웹의 피드백 요청은 `feedback:jobs`로 분리된다.
 6. `worker-rag`는 약점 플래그를 query로 만들고 vector + trigram 후보를 RRF로 합친다.
 7. 최고 cosine이 `0.30` 미만이면 생성 호출 없이 `no_evidence`를 저장한다.
@@ -65,7 +65,7 @@ flowchart TB
 
 ## 핵심 기술 결정과 트레이드오프
 
-- Redis Streams: Node와 Python 사이 최소 공통 큐다. RabbitMQ 운영면을 추가하지 않는 대신 reclaim/DLQ를 직접 책임진다.
+- Redis Streams: Node와 Python 사이 최소 공통 큐다. RabbitMQ 운영면을 추가하지 않는 대신 reclaim/DLQ를 직접 책임진다. DB→Redis dual-write는 transactional outbox로 유실을 막고, 워커 영수증으로 at-least-once 중복의 효과를 멱등하게 만든다.
 - Signed URL: API 메모리와 네트워크를 큰 파일에서 분리한다. 대신 bucket CORS와 만료·소유권 계약을 정확히 맞춰야 한다.
 - self-host Postgres + pgvector: 한 DB에서 운영과 검색을 설명할 수 있다. 관리형 DB보다 백업·복구·PVC 운영 부담이 크다.
 - pYIN: CPU에서 재현 가능한 합성 신호 테스트가 쉽다. 실제 노이즈·다성 환경 성능은 CREPE 교체 trigger로 남긴다.

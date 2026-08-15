@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 
-import type { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
 import type { StoragePort } from '../storage/storage.port';
 import type { Session } from './entities/session.entity';
 import type { SessionRepository } from './repository/session.repository';
@@ -27,11 +27,11 @@ function createHarness() {
   const repository = {
     createPending: jest.fn((input: Partial<Session>) => createSession(input)),
     findOwnedByIdWithRelations: jest.fn<Promise<Session | null>, [string, string]>(),
-    findOwnedByUserWithRelations: jest.fn<Promise<Session[]>, [string]>(),
+    findOwnedPageWithRelations: jest.fn<Promise<Session[]>, [string, number, unknown]>(),
+    markUploadedWithAnalysisOutbox: jest.fn((session: Session) =>
+      Promise.resolve({ ...session, status: 'uploaded' as const }),
+    ),
     save: jest.fn((session: Session) => Promise.resolve(session)),
-  };
-  const jobsProducer = {
-    enqueueAnalysis: jest.fn().mockResolvedValue('entry-1'),
   };
   const storage = {
     buildObjectKey: jest.fn(
@@ -43,14 +43,21 @@ function createHarness() {
       expiresAt: new Date('2026-07-01T01:17:03.000Z'),
       url: 'http://storage.test/upload',
     }),
+    getObjectMetadata: jest.fn().mockResolvedValue({
+      contentLength: 1_024,
+      contentType: 'audio/wav',
+    }),
   };
+  const config = {
+    get: jest.fn().mockReturnValue(50 * 1024 * 1024),
+  } as unknown as ConfigService;
   const service = new SessionsService(
     repository as unknown as SessionRepository,
-    jobsProducer as unknown as SessionJobsProducer,
     storage as unknown as StoragePort,
+    config,
   );
 
-  return { jobsProducer, repository, service, storage };
+  return { repository, service, storage };
 }
 
 describe('SessionsService', () => {
@@ -84,46 +91,61 @@ describe('SessionsService', () => {
   });
 
   it('rejects a missing or foreign session without enqueueing analysis', async () => {
-    const { jobsProducer, repository, service } = createHarness();
+    const { repository, service } = createHarness();
     repository.findOwnedByIdWithRelations.mockResolvedValue(null);
 
     await expect(service.confirmUploaded('user-1', 'foreign-session')).rejects.toThrow(
       NotFoundException,
     );
     expect(repository.save).not.toHaveBeenCalled();
-    expect(jobsProducer.enqueueAnalysis).not.toHaveBeenCalled();
+    expect(repository.markUploadedWithAnalysisOutbox).not.toHaveBeenCalled();
   });
 
-  it('rejects repeated upload confirmation without enqueueing duplicate analysis', async () => {
-    const { jobsProducer, repository, service } = createHarness();
+  it('treats repeated upload confirmation as idempotent without another outbox event', async () => {
+    const { repository, service } = createHarness();
     repository.findOwnedByIdWithRelations.mockResolvedValue(createSession({ status: 'uploaded' }));
 
-    await expect(service.confirmUploaded('user-1', 'session-1')).rejects.toThrow(
-      BadRequestException,
+    await expect(service.confirmUploaded('user-1', 'session-1')).resolves.toEqual(
+      expect.objectContaining({ status: 'uploaded' }),
     );
     expect(repository.save).not.toHaveBeenCalled();
-    expect(jobsProducer.enqueueAnalysis).not.toHaveBeenCalled();
+    expect(repository.markUploadedWithAnalysisOutbox).not.toHaveBeenCalled();
   });
 
-  it('marks an owned session uploaded and enqueues the exact owner-scoped job', async () => {
-    const { jobsProducer, repository, service } = createHarness();
+  it('atomically marks an owned session uploaded and records its analysis outbox event', async () => {
+    const { repository, service } = createHarness();
     const session = createSession();
     repository.findOwnedByIdWithRelations.mockResolvedValue(session);
 
     const result = await service.confirmUploaded('user-1', 'session-1');
 
-    expect(repository.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'uploaded' }));
-    expect(jobsProducer.enqueueAnalysis).toHaveBeenCalledWith({
-      objectKey: session.objectKey,
-      sessionId: session.id,
-      userId: session.userId,
-    });
+    expect(repository.markUploadedWithAnalysisOutbox).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'pending' }),
+    );
     expect(result.status).toBe('uploaded');
+  });
+
+  it('rejects a missing or oversized object before creating an outbox event', async () => {
+    const { repository, service, storage } = createHarness();
+    repository.findOwnedByIdWithRelations.mockResolvedValue(createSession());
+    storage.getObjectMetadata.mockResolvedValueOnce(null);
+
+    await expect(service.confirmUploaded('user-1', 'session-1')).rejects.toThrow(
+      BadRequestException,
+    );
+    storage.getObjectMetadata.mockResolvedValueOnce({
+      contentLength: 50 * 1024 * 1024 + 1,
+      contentType: 'audio/wav',
+    });
+    await expect(service.confirmUploaded('user-1', 'session-1')).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(repository.markUploadedWithAnalysisOutbox).not.toHaveBeenCalled();
   });
 
   it('serializes metrics and deterministically sorts weakness flags', async () => {
     const { repository, service } = createHarness();
-    repository.findOwnedByUserWithRelations.mockResolvedValue([
+    repository.findOwnedPageWithRelations.mockResolvedValue([
       createSession({
         metric: {
           analyzerVersion: 'pyin-v1',
@@ -160,16 +182,17 @@ describe('SessionsService', () => {
       }),
     ]);
 
-    const [result] = await service.listOwned('user-1');
+    const result = await service.listOwnedPage('user-1', { limit: 20 });
 
-    expect(repository.findOwnedByUserWithRelations).toHaveBeenCalledWith('user-1');
-    expect(result?.metric).toEqual(
+    expect(repository.findOwnedPageWithRelations).toHaveBeenCalledWith('user-1', 21, null);
+    expect(result.items[0]?.metric).toEqual(
       expect.objectContaining({
         analyzerVersion: 'pyin-v1',
         createdAt: CREATED_AT.toISOString(),
         dynamicRangeSt: 8.2,
       }),
     );
-    expect(result?.weaknessFlags.map((flag) => flag.tag)).toEqual(['a-tag', 'z-tag']);
+    expect(result.items[0]?.weaknessFlags.map((flag) => flag.tag)).toEqual(['a-tag', 'z-tag']);
+    expect(result.nextCursor).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
@@ -15,6 +16,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ConfirmSessionDto } from './dto/confirm-session.dto';
 import { CreateUploadUrlDto } from './dto/create-upload-url.dto';
+import { ListSessionsQueryDto } from './dto/list-sessions-query.dto';
 import { SessionsService } from './sessions.service';
 
 @Controller({ path: 'sessions', version: '1' })
@@ -35,8 +37,8 @@ export class SessionsController {
   }
 
   @Get()
-  async listSessions(@CurrentUser() user: JwtPrincipal) {
-    return this.sessionsService.listOwned(user.userId);
+  async listSessions(@CurrentUser() user: JwtPrincipal, @Query() query: ListSessionsQueryDto) {
+    return this.sessionsService.listOwnedPage(user.userId, query);
   }
 
   @Get(':id')

@@ -56,6 +56,11 @@ export interface SessionResponse {
   weaknessFlags: WeaknessFlagResponse[];
 }
 
+export interface SessionPageResponse {
+  items: SessionResponse[];
+  nextCursor: string | null;
+}
+
 export interface UploadUrlResponse {
   expiresAt: string;
   objectKey: string;

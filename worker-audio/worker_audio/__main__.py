@@ -9,7 +9,7 @@ from redis import Redis
 from redis.exceptions import ResponseError
 
 from .config import WorkerConfig, load_config
-from .db import mark_failed, mark_processing, save_metrics_and_flags
+from .db import is_analysis_job_completed, mark_failed, mark_processing, save_metrics_and_flags
 from . import metrics as worker_metrics
 from .processor import analyze
 from .rules import apply_rules
@@ -132,6 +132,7 @@ def move_to_dlq(
     fields: Mapping[str, str],
     delivery_count: int,
 ) -> None:
+    session_id = fields.get("sessionId")
     redis_client.xadd(
         config.dlq_stream,
         {
@@ -141,6 +142,8 @@ def move_to_dlq(
             "originalMessageId": message_id,
         },
     )
+    if session_id is not None:
+        mark_failed(config, session_id)
     redis_client.xack(config.stream, config.group, message_id)
     worker_metrics.jobs_failed.inc()
     logger.warning(
@@ -160,15 +163,21 @@ def process_message(
     started_at = time.monotonic()
     session_id = fields.get("sessionId")
     object_key = fields.get("objectKey")
+    outbox_id = fields.get("outboxId")
 
     try:
         if session_id is None or object_key is None:
             raise ValueError("Analysis job is missing sessionId or objectKey")
 
+        if outbox_id is not None and is_analysis_job_completed(config, outbox_id):
+            redis_client.xack(config.stream, config.group, message_id)
+            logger.info("Skipped completed duplicate analysis outbox event %s", outbox_id)
+            return
+
         mark_processing(config, session_id)
         metrics = analyze(config, object_key)
         flags = apply_rules(metrics)
-        save_metrics_and_flags(config, session_id, metrics, flags)
+        save_metrics_and_flags(config, session_id, metrics, flags, outbox_id=outbox_id)
         redis_client.xack(config.stream, config.group, message_id)
         worker_metrics.jobs_processed.inc()
         logger.info(
@@ -186,8 +195,6 @@ def process_message(
     except Exception:
         worker_metrics.jobs_failed.inc()
         logger.exception("Failed to analyze session %s", session_id)
-        if session_id is not None:
-            mark_failed(config, session_id)
         if config.worker_once:
             raise
     finally:

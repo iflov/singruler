@@ -141,6 +141,23 @@ function parseStreamFields(fields: string[]): Record<string, string> {
   return parsed;
 }
 
+async function waitForStreamLength(
+  redis: Redis,
+  stream: string,
+  expectedLength: number,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await redis.xlen(stream)) === expectedLength) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  throw new Error(`Timed out waiting for ${stream} length to become ${expectedLength}`);
+}
+
 function zeroVectorLiteral(dim = 3072): string {
   return `[${Array.from({ length: dim }, () => '0').join(',')}]`;
 }
@@ -807,15 +824,18 @@ describe('AppController (e2e)', () => {
 
     expect(sessionsResponse.body).toMatchObject({
       code: 200,
-      data: expect.any(Array),
+      data: {
+        items: expect.any(Array),
+        nextCursor: null,
+      },
       message: 'ok',
     });
-    const listedSessionIds = (sessionsResponse.body.data as Array<{ id: string }>).map(
+    const listedSessionIds = (sessionsResponse.body.data.items as Array<{ id: string }>).map(
       (session) => session.id,
     );
     expect(listedSessionIds).toEqual([newerSessionId, olderSessionId]);
     expect(listedSessionIds).not.toContain(otherSessionId);
-    expect(sessionsResponse.body.data[0].metric.analyzerVersion).toBe('pyin-2');
+    expect(sessionsResponse.body.data.items[0].metric.analyzerVersion).toBe('pyin-2');
 
     const trendsResponse = await request(baseUrl)
       .get('/v1/trends?metric=pitch_stability_cents')
@@ -1118,7 +1138,7 @@ describe('AppController (e2e)', () => {
       },
       message: 'ok',
     });
-    await expect(redis.xlen(analysisStream)).resolves.toBe(streamLengthBeforeConfirm + 1);
+    await waitForStreamLength(redis, analysisStream, streamLengthBeforeConfirm + 1);
 
     const workerResult = await workerResultPromise;
     expect(workerResult.output).toContain('Analyzed session');

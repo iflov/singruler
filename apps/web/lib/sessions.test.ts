@@ -69,7 +69,15 @@ describe('session flow helpers', () => {
       'https://api.example.com/v1/sessions',
     ]);
     expect(fetchMock.mock.calls[1]?.[1]).toEqual(
-      expect.objectContaining({ body: file, method: 'PUT' }),
+      expect.objectContaining({
+        body: file,
+        headers: {
+          'content-type': 'audio/wav',
+          'x-goog-content-length-range': '1,52428800',
+          'x-goog-if-generation-match': '0',
+        },
+        method: 'PUT',
+      }),
     );
     expect(fetchMock.mock.calls[2]?.[1]).toEqual(expect.objectContaining({ method: 'POST' }));
   });
@@ -81,6 +89,20 @@ describe('session flow helpers', () => {
     await expect(
       uploadAudioFile(new File(['text'], 'notes.txt', { type: 'text/plain' })),
     ).rejects.toThrow('오디오 파일만');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty and oversized audio before requesting a signed URL', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(uploadAudioFile(new File([], 'empty.wav', { type: 'audio/wav' }))).rejects.toThrow(
+      '50 MiB',
+    );
+    const oversized = new File([new Uint8Array(50 * 1024 * 1024 + 1)], 'large.wav', {
+      type: 'audio/wav',
+    });
+    await expect(uploadAudioFile(oversized)).rejects.toThrow('50 MiB');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

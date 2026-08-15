@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 
 import { toIsoString } from '../common/utils/date.util';
-import { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
 import { STORAGE, type StoragePort } from '../storage/storage.port';
 import { CreateUploadUrlDto } from './dto/create-upload-url.dto';
+import { ListSessionsQueryDto } from './dto/list-sessions-query.dto';
 import { Session } from './entities/session.entity';
 import { SessionMetric } from './entities/session-metric.entity';
 import { WeaknessFlag } from './entities/weakness-flag.entity';
@@ -53,13 +54,23 @@ export interface SessionResponse {
   weaknessFlags: WeaknessFlagResponse[];
 }
 
+export interface SessionPageResponse {
+  items: SessionResponse[];
+  nextCursor: string | null;
+}
+
 @Injectable()
 export class SessionsService {
+  private readonly maxAudioUploadBytes: number;
+
   constructor(
     private readonly sessions: SessionRepository,
-    private readonly jobsProducer: SessionJobsProducer,
     @Inject(STORAGE) private readonly storage: StoragePort,
-  ) {}
+    configService: ConfigService,
+  ) {
+    this.maxAudioUploadBytes =
+      configService.get<number>('MAX_AUDIO_UPLOAD_BYTES') ?? 50 * 1024 * 1024;
+  }
 
   async createPending(userId: string, dto: CreateUploadUrlDto): Promise<UploadUrlResponse> {
     const sessionId = randomUUID();
@@ -91,17 +102,21 @@ export class SessionsService {
     const session = await this.getOwnedOrThrow(userId, sessionId);
 
     if (session.status !== 'pending') {
-      throw new BadRequestException('Session is not awaiting upload confirmation');
+      return this.toSessionResponse(session);
     }
 
-    session.status = 'uploaded';
-    const saved = await this.sessions.save(session);
+    const metadata = await this.storage.getObjectMetadata(session.objectKey);
+    if (metadata === null) {
+      throw new BadRequestException('Uploaded audio object was not found');
+    }
+    if (metadata.contentLength <= 0 || metadata.contentLength > this.maxAudioUploadBytes) {
+      throw new BadRequestException('Uploaded audio object size is not allowed');
+    }
+    if (metadata.contentType !== session.contentType) {
+      throw new BadRequestException('Uploaded audio content type does not match the session');
+    }
 
-    await this.jobsProducer.enqueueAnalysis({
-      objectKey: saved.objectKey,
-      sessionId: saved.id,
-      userId: saved.userId,
-    });
+    const saved = await this.sessions.markUploadedWithAnalysisOutbox(session);
 
     return this.toSessionResponse(saved);
   }
@@ -111,10 +126,26 @@ export class SessionsService {
     return this.toSessionResponse(session);
   }
 
-  async listOwned(userId: string): Promise<SessionResponse[]> {
-    const sessions = await this.sessions.findOwnedByUserWithRelations(userId);
+  async listOwnedPage(userId: string, query: ListSessionsQueryDto): Promise<SessionPageResponse> {
+    const cursor = query.cursor === undefined ? null : this.decodeCursor(query.cursor);
+    const sessions = await this.sessions.findOwnedPageWithRelations(
+      userId,
+      query.limit + 1,
+      cursor,
+    );
+    const hasNextPage = sessions.length > query.limit;
+    const page = sessions.slice(0, query.limit);
+    const last = page.at(-1);
 
-    return sessions.map((session) => this.toSessionResponse(session));
+    return {
+      items: page.map((session) => this.toSessionResponse(session)),
+      nextCursor:
+        hasNextPage && last !== undefined
+          ? Buffer.from(
+              JSON.stringify({ createdAt: toIsoString(last.createdAt), id: last.id }),
+            ).toString('base64url')
+          : null,
+    };
   }
 
   private async getOwnedOrThrow(userId: string, sessionId: string): Promise<Session> {
@@ -125,6 +156,27 @@ export class SessionsService {
     }
 
     return session;
+  }
+
+  private decodeCursor(cursor: string): { createdAt: Date; id: string } {
+    try {
+      const value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown;
+      if (typeof value !== 'object' || value === null) {
+        throw new Error('cursor is not an object');
+      }
+      const { createdAt, id } = value as { createdAt?: unknown; id?: unknown };
+      const date = typeof createdAt === 'string' ? new Date(createdAt) : new Date(Number.NaN);
+      if (
+        Number.isNaN(date.getTime()) ||
+        typeof id !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+      ) {
+        throw new Error('cursor fields are invalid');
+      }
+      return { createdAt: date, id };
+    } catch {
+      throw new BadRequestException('Invalid sessions cursor');
+    }
   }
 
   private toSessionResponse(session: Session): SessionResponse {

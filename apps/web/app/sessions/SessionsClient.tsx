@@ -1,9 +1,14 @@
 'use client';
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 
 import { apiFetch } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -13,7 +18,12 @@ import {
   shouldPollSessions,
   uploadAudioFile,
 } from '../../lib/sessions';
-import type { FeedbackResponse, SessionMetricResponse, SessionResponse } from '../../lib/types';
+import type {
+  FeedbackResponse,
+  SessionMetricResponse,
+  SessionPageResponse,
+  SessionResponse,
+} from '../../lib/types';
 
 const METRIC_ROWS: Array<{
   key: keyof Omit<SessionMetricResponse, 'createdAt' | 'id'>;
@@ -30,6 +40,7 @@ const METRIC_ROWS: Array<{
   { key: 'durationS', label: '분석 길이', unit: 's' },
   { key: 'voicedFrameCount', label: 'Voiced frames' },
 ];
+const FEEDBACK_TIMEOUT_MS = 120_000;
 
 export function SessionsClient() {
   const searchParams = useSearchParams();
@@ -39,25 +50,73 @@ export function SessionsClient() {
   const [uploadedSessionId, setUploadedSessionId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [queuedFeedbackSessionId, setQueuedFeedbackSessionId] = useState<string | null>(null);
+  const [queuedFeedback, setQueuedFeedback] = useState<{
+    requestedAt: number;
+    sessionId: string;
+  } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [queueingFeedback, setQueueingFeedback] = useState(false);
   const selectedId = selectedFromUrl ?? uploadedSessionId;
 
-  const sessionsQuery = useQuery({
+  const sessionsQuery = useInfiniteQuery<
+    SessionPageResponse,
+    Error,
+    InfiniteData<SessionPageResponse, string | null>,
+    readonly ['sessions', string | undefined],
+    string | null
+  >({
     enabled: status === 'authenticated' && user !== null,
-    queryFn: () => apiFetch<SessionResponse[]>('/v1/sessions'),
-    queryKey: ['sessions', user?.id],
-    refetchInterval: (query) => (shouldPollSessions(query.state.data) ? 2_000 : false),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      apiFetch<SessionPageResponse>(
+        `/v1/sessions?limit=20${pageParam === null ? '' : `&cursor=${encodeURIComponent(pageParam)}`}`,
+      ),
+    queryKey: ['sessions', user?.id] as const,
+    refetchInterval: (query) =>
+      shouldPollSessions(query.state.data?.pages.flatMap((page) => page.items)) ? 2_000 : false,
   });
-  const selected = sessionsQuery.data?.find((session) => session.id === selectedId) ?? null;
+  const sessions = sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const feedbackQuery = useQuery({
     enabled: selected?.status === 'analyzed',
     queryFn: () => getFeedback(selected?.id ?? ''),
     queryKey: ['feedback', selected?.id],
     refetchInterval: (query) =>
-      selected?.id === queuedFeedbackSessionId && query.state.data === null ? 2_000 : false,
+      selected?.id === queuedFeedback?.sessionId && query.state.data === null ? 2_000 : false,
   });
+
+  useEffect(() => {
+    if (queuedFeedback === null) {
+      return;
+    }
+    if (
+      selected?.id === queuedFeedback.sessionId &&
+      feedbackQuery.data !== null &&
+      feedbackQuery.data !== undefined
+    ) {
+      setQueuedFeedback(null);
+      return;
+    }
+
+    const remaining = Math.max(
+      0,
+      FEEDBACK_TIMEOUT_MS - (Date.now() - queuedFeedback.requestedAt),
+    );
+    const timer = window.setTimeout(() => {
+      setQueuedFeedback((current) => {
+        if (current?.sessionId !== queuedFeedback.sessionId) {
+          return current;
+        }
+        if (selected?.id === current.sessionId) {
+          setFeedbackError('피드백 생성 시간이 초과되었습니다. 다시 요청해 주세요.');
+        }
+        return null;
+      });
+    }, remaining);
+
+    return () => window.clearTimeout(timer);
+  }, [feedbackQuery.data, queuedFeedback, selected?.id]);
 
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,10 +133,31 @@ export function SessionsClient() {
     setUploading(true);
     try {
       const session = await uploadAudioFile(file);
-      queryClient.setQueryData<SessionResponse[]>(['sessions', user?.id], (current = []) => [
-        session,
-        ...current.filter((item) => item.id !== session.id),
-      ]);
+      queryClient.setQueryData<InfiniteData<SessionPageResponse, string | null>>(
+        ['sessions', user?.id],
+        (current) => {
+          if (current === undefined) {
+            return {
+              pageParams: [null],
+              pages: [{ items: [session], nextCursor: null }],
+            };
+          }
+          const [firstPage, ...remainingPages] = current.pages;
+          return {
+            ...current,
+            pages: [
+              {
+                items: [
+                  session,
+                  ...(firstPage?.items.filter((item) => item.id !== session.id) ?? []),
+                ],
+                nextCursor: firstPage?.nextCursor ?? null,
+              },
+              ...remainingPages,
+            ],
+          };
+        },
+      );
       setUploadedSessionId(session.id);
       form.reset();
     } catch (error) {
@@ -96,7 +176,8 @@ export function SessionsClient() {
     setQueueingFeedback(true);
     try {
       await enqueueFeedback(selected.id);
-      setQueuedFeedbackSessionId(selected.id);
+      queryClient.setQueryData<FeedbackResponse | null>(['feedback', selected.id], null);
+      setQueuedFeedback({ requestedAt: Date.now(), sessionId: selected.id });
       await queryClient.invalidateQueries({ queryKey: ['feedback', selected.id] });
     } catch (error) {
       setFeedbackError(error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
@@ -134,21 +215,35 @@ export function SessionsClient() {
           {sessionsQuery.error instanceof Error ? (
             <p className="error">{sessionsQuery.error.message}</p>
           ) : null}
-          {sessionsQuery.data !== undefined && sessionsQuery.data.length === 0 ? (
+          {sessionsQuery.data !== undefined && sessions.length === 0 ? (
             <p className="muted">아직 업로드한 세션이 없습니다.</p>
           ) : null}
-          {sessionsQuery.data !== undefined && sessionsQuery.data.length > 0 ? (
-            <ul className="sessionList">
-              {sessionsQuery.data.map((session) => (
-                <li key={session.id}>
-                  <Link href={`/sessions?id=${session.id}`}>
-                    <strong>{session.originalFilename ?? '이름 없는 녹음'}</strong>
-                    <span className={`statusBadge status-${session.status}`}>{session.status}</span>
-                    <small>{new Date(session.createdAt).toLocaleString()}</small>
-                  </Link>
-                </li>
-              ))}
-            </ul>
+          {sessions.length > 0 ? (
+            <>
+              <ul className="sessionList">
+                {sessions.map((session) => (
+                  <li key={session.id}>
+                    <Link href={`/sessions?id=${session.id}`}>
+                      <strong>{session.originalFilename ?? '이름 없는 녹음'}</strong>
+                      <span className={`statusBadge status-${session.status}`}>
+                        {session.status}
+                      </span>
+                      <small>{new Date(session.createdAt).toLocaleString()}</small>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {sessionsQuery.hasNextPage ? (
+                <button
+                  className="button buttonSecondary"
+                  disabled={sessionsQuery.isFetchingNextPage}
+                  onClick={() => void sessionsQuery.fetchNextPage()}
+                  type="button"
+                >
+                  {sessionsQuery.isFetchingNextPage ? '불러오는 중...' : '더 보기'}
+                </button>
+              ) : null}
+            </>
           ) : null}
         </div>
 
@@ -164,7 +259,7 @@ export function SessionsClient() {
                 (feedbackQuery.error instanceof Error ? feedbackQuery.error.message : null)
               }
               feedbackQueued={
-                selected.id === queuedFeedbackSessionId && feedbackQuery.data === null
+                selected.id === queuedFeedback?.sessionId && feedbackQuery.data === null
               }
               onFeedbackRequest={() => void handleFeedbackRequest()}
               queueingFeedback={queueingFeedback}

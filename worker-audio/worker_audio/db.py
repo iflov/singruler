@@ -21,6 +21,7 @@ def save_metrics_and_flags(
     session_id: str,
     metrics: AudioMetrics,
     flags: list[WeaknessFlag],
+    outbox_id: str | None = None,
 ) -> None:
     with psycopg.connect(config.pg_dsn) as conn:
         with conn.transaction():
@@ -30,6 +31,24 @@ def save_metrics_and_flags(
                 "UPDATE sessions SET status = 'analyzed', updated_at = now() WHERE id = %s",
                 (session_id,),
             )
+            if outbox_id is not None:
+                conn.execute(
+                    """
+                    INSERT INTO analysis_job_receipts (outbox_id)
+                    VALUES (%s)
+                    ON CONFLICT (outbox_id) DO NOTHING
+                    """,
+                    (outbox_id,),
+                )
+
+
+def is_analysis_job_completed(config: WorkerConfig, outbox_id: str) -> bool:
+    with psycopg.connect(config.pg_dsn) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM analysis_job_receipts WHERE outbox_id = %s",
+            (outbox_id,),
+        ).fetchone()
+    return row is not None
 
 
 def save_metrics(config: WorkerConfig, session_id: str, metrics: AudioMetrics) -> None:

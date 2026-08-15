@@ -2,11 +2,17 @@ import { Storage } from '@google-cloud/storage';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
-import type { CreateUploadUrlArgs, SignedUrlResponse, StoragePort } from './storage.port';
+import type {
+  CreateUploadUrlArgs,
+  ObjectMetadata,
+  SignedUrlResponse,
+  StoragePort,
+} from './storage.port';
 
 @Injectable()
 export class GcsStorageProvider implements StoragePort {
   private readonly bucketName: string;
+  private readonly maxAudioUploadBytes: number;
   private readonly publicEndpoint: string | null;
   private readonly storage: Storage;
   private readonly storageEndpoint: string | null;
@@ -14,6 +20,8 @@ export class GcsStorageProvider implements StoragePort {
 
   constructor(configService: ConfigService) {
     this.bucketName = configService.get<string>('GCS_BUCKET') ?? 'singruler-local';
+    this.maxAudioUploadBytes =
+      configService.get<number>('MAX_AUDIO_UPLOAD_BYTES') ?? 50 * 1024 * 1024;
     this.storageEndpoint = this.normalizeEndpoint(configService.get<string>('STORAGE_ENDPOINT'));
     this.publicEndpoint = this.normalizeEndpoint(
       configService.get<string>('STORAGE_PUBLIC_ENDPOINT') ??
@@ -42,12 +50,19 @@ export class GcsStorageProvider implements StoragePort {
       };
     }
 
-    const [url] = await this.storage.bucket(this.bucketName).file(args.objectKey).getSignedUrl({
-      action: 'write',
-      contentType: args.contentType,
-      expires: expiresAt,
-      version: 'v4',
-    });
+    const [url] = await this.storage
+      .bucket(this.bucketName)
+      .file(args.objectKey)
+      .getSignedUrl({
+        action: 'write',
+        contentType: args.contentType,
+        expires: expiresAt,
+        extensionHeaders: {
+          'x-goog-content-length-range': `1,${this.maxAudioUploadBytes}`,
+          'x-goog-if-generation-match': '0',
+        },
+        version: 'v4',
+      });
 
     return { expiresAt, url };
   }
@@ -69,6 +84,25 @@ export class GcsStorageProvider implements StoragePort {
     });
 
     return { expiresAt, url };
+  }
+
+  async getObjectMetadata(objectKey: string): Promise<ObjectMetadata | null> {
+    try {
+      const [metadata] = await this.storage.bucket(this.bucketName).file(objectKey).getMetadata();
+      const contentLength = Number(metadata.size);
+      if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
+        throw new Error('Storage returned an invalid object size');
+      }
+      return {
+        contentLength,
+        contentType: metadata.contentType ?? null,
+      };
+    } catch (error) {
+      if (this.errorCode(error) === 404) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   private buildLocalFakeUrl(objectKey: string, expiresAt: Date): string {
@@ -129,5 +163,13 @@ export class GcsStorageProvider implements StoragePort {
     }
 
     return `.${trimmed.replace(/[^a-z0-9]/g, '')}`;
+  }
+
+  private errorCode(error: unknown): number | null {
+    if (typeof error !== 'object' || error === null || !('code' in error)) {
+      return null;
+    }
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'number' ? code : null;
   }
 }

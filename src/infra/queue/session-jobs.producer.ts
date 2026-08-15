@@ -5,6 +5,7 @@ import { RedisService } from '../redis/redis.service';
 
 export interface AnalysisJobPayload {
   objectKey: string;
+  outboxId?: string;
   sessionId: string;
   userId: string;
 }
@@ -35,6 +36,7 @@ export class SessionJobsProducer {
   async enqueueAnalysis(job: AnalysisJobPayload): Promise<string> {
     return this.redisService.xAdd(this.analysisStreamName, {
       objectKey: job.objectKey,
+      ...(job.outboxId === undefined ? {} : { outboxId: job.outboxId }),
       sessionId: job.sessionId,
       userId: job.userId,
     });
