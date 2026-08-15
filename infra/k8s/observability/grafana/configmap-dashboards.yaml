@@ -24,10 +24,13 @@ data:
       "panels": [
         {
           "id": 1,
-          "title": "Queue Length (analysis:jobs)",
+          "title": "Queue Lengths",
           "type": "timeseries",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "targets": [{ "refId": "A", "expr": "app_streams_queue_length{stream=\"analysis:jobs\"}" }],
+          "targets": [
+            { "refId": "A", "expr": "app_streams_queue_length{stream=\"analysis:jobs\"}" },
+            { "refId": "B", "expr": "app_streams_queue_length{stream=\"feedback:jobs\"}" }
+          ],
           "gridPos": { "h": 7, "w": 12, "x": 0, "y": 0 }
         },
         {
@@ -35,7 +38,10 @@ data:
           "title": "Pending (Unacked) Jobs",
           "type": "timeseries",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "targets": [{ "refId": "A", "expr": "app_streams_queue_pending{stream=\"analysis:jobs\",group=\"audio-workers\"}" }],
+          "targets": [
+            { "refId": "A", "expr": "app_streams_queue_pending{stream=\"analysis:jobs\",group=\"audio-workers\"}" },
+            { "refId": "B", "expr": "app_streams_queue_pending{stream=\"feedback:jobs\",group=\"rag-workers\"}" }
+          ],
           "gridPos": { "h": 7, "w": 12, "x": 12, "y": 0 }
         },
         {

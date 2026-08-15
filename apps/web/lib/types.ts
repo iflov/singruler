@@ -40,7 +40,7 @@ export interface WeaknessFlagResponse {
   createdAt: string;
   evidence: Record<string, unknown>;
   id: string;
-  severity: 'warning' | 'critical' | string;
+  severity: 'warning' | 'critical';
   tag: string;
 }
 
@@ -54,6 +54,36 @@ export interface SessionResponse {
   status: string;
   updatedAt: string;
   weaknessFlags: WeaknessFlagResponse[];
+}
+
+export interface UploadUrlResponse {
+  expiresAt: string;
+  objectKey: string;
+  sessionId: string;
+  uploadUrl: string;
+}
+
+export interface CitationResponse {
+  chunkId: string;
+  docTitle: string;
+  sourcePath: string;
+  snippet: string;
+}
+
+export interface FeedbackResponse {
+  body: string;
+  citations: CitationResponse[];
+  createdAt: string;
+  flagsHash: string;
+  id: string;
+  model: string;
+  sessionId: string;
+  status: string;
+}
+
+export interface FeedbackQueuedResponse {
+  entryId: string;
+  status: 'queued';
 }
 
 export interface TrendPoint {

@@ -1,25 +1,111 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
+import { type FormEvent, useState } from 'react';
 
 import { apiFetch } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import type { SessionResponse } from '../../lib/types';
+import {
+  enqueueFeedback,
+  getFeedback,
+  shouldPollSessions,
+  uploadAudioFile,
+} from '../../lib/sessions';
+import type { FeedbackResponse, SessionMetricResponse, SessionResponse } from '../../lib/types';
+
+const METRIC_ROWS: Array<{
+  key: keyof Omit<SessionMetricResponse, 'createdAt' | 'id'>;
+  label: string;
+  unit?: string;
+}> = [
+  { key: 'analyzerVersion', label: '분석 버전' },
+  { key: 'pitchStabilityCents', label: 'Pitch stability', unit: 'cents' },
+  { key: 'f0MinHz', label: '최저 F0', unit: 'Hz' },
+  { key: 'f0MaxHz', label: '최고 F0', unit: 'Hz' },
+  { key: 'longestSustainS', label: '최장 지속', unit: 's' },
+  { key: 'dynamicRangeSt', label: 'Dynamic range', unit: 'st' },
+  { key: 'voicedRatio', label: 'Voiced ratio' },
+  { key: 'durationS', label: '분석 길이', unit: 's' },
+  { key: 'voicedFrameCount', label: 'Voiced frames' },
+];
 
 export function SessionsClient() {
   const searchParams = useSearchParams();
-  const selectedId = searchParams.get('id');
+  const queryClient = useQueryClient();
+  const selectedFromUrl = searchParams.get('id');
   const { status, user } = useAuth();
-  const { data, error, isLoading } = useQuery({
+  const [uploadedSessionId, setUploadedSessionId] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [queuedFeedbackSessionId, setQueuedFeedbackSessionId] = useState<string | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [queueingFeedback, setQueueingFeedback] = useState(false);
+  const selectedId = selectedFromUrl ?? uploadedSessionId;
+
+  const sessionsQuery = useQuery({
     enabled: status === 'authenticated' && user !== null,
     queryFn: () => apiFetch<SessionResponse[]>('/v1/sessions'),
     queryKey: ['sessions', user?.id],
+    refetchInterval: (query) => (shouldPollSessions(query.state.data) ? 2_000 : false),
   });
-  const selected = data?.find((session) => session.id === selectedId) ?? null;
+  const selected = sessionsQuery.data?.find((session) => session.id === selectedId) ?? null;
+  const feedbackQuery = useQuery({
+    enabled: selected?.status === 'analyzed',
+    queryFn: () => getFeedback(selected?.id ?? ''),
+    queryKey: ['feedback', selected?.id],
+    refetchInterval: (query) =>
+      selected?.id === queuedFeedbackSessionId && query.state.data === null ? 2_000 : false,
+  });
 
-  if (status === 'loading' || isLoading) {
+  async function handleUpload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setUploadError(null);
+    const form = event.currentTarget;
+    const fileInput = form.elements.namedItem('audio') as HTMLInputElement | null;
+    const file = fileInput?.files?.[0];
+
+    if (file === undefined) {
+      setUploadError('업로드할 음원 파일을 선택하세요.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const session = await uploadAudioFile(file);
+      queryClient.setQueryData<SessionResponse[]>(['sessions', user?.id], (current = []) => [
+        session,
+        ...current.filter((item) => item.id !== session.id),
+      ]);
+      setUploadedSessionId(session.id);
+      form.reset();
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : '음원 업로드에 실패했습니다.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleFeedbackRequest() {
+    if (selected === null) {
+      return;
+    }
+
+    setFeedbackError(null);
+    setQueueingFeedback(true);
+    try {
+      await enqueueFeedback(selected.id);
+      setQueuedFeedbackSessionId(selected.id);
+      await queryClient.invalidateQueries({ queryKey: ['feedback', selected.id] });
+    } catch (error) {
+      setFeedbackError(error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
+    } finally {
+      setQueueingFeedback(false);
+    }
+  }
+
+  if (status === 'loading') {
     return <div className="placeholder">세션을 불러오는 중...</div>;
   }
 
@@ -27,45 +113,190 @@ export function SessionsClient() {
     return <div className="placeholder">로그인이 필요합니다.</div>;
   }
 
-  if (error instanceof Error) {
-    return <div className="placeholder error">{error.message}</div>;
-  }
-
   return (
-    <section className="grid">
-      <div className="card">
-        <h1>세션 목록</h1>
-        {data === undefined || data.length === 0 ? (
-          <p className="muted">아직 분석된 세션이 없습니다.</p>
-        ) : (
-          <ul className="sessionList">
-            {data.map((session) => (
-              <li key={session.id}>
-                <Link href={`/sessions?id=${session.id}`}>
-                  {new Date(session.createdAt).toLocaleString()} · {session.status}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
+    <div className="stack">
+      <section className="card">
+        <h1>음원 분석</h1>
+        <p className="muted">직접 녹음한 오디오를 업로드하면 분석 상태와 결과가 자동 갱신됩니다.</p>
+        <form className="uploadForm" onSubmit={(event) => void handleUpload(event)}>
+          <input accept="audio/*" className="input" name="audio" type="file" />
+          <button className="button" disabled={uploading} type="submit">
+            {uploading ? '업로드 중...' : '업로드하고 분석 시작'}
+          </button>
+        </form>
+        {uploadError !== null ? <p className="error">{uploadError}</p> : null}
+      </section>
+
+      <section className="grid sessionGrid">
+        <div className="card">
+          <h2>세션 목록</h2>
+          {sessionsQuery.isLoading ? <p className="muted">세션을 불러오는 중...</p> : null}
+          {sessionsQuery.error instanceof Error ? (
+            <p className="error">{sessionsQuery.error.message}</p>
+          ) : null}
+          {sessionsQuery.data !== undefined && sessionsQuery.data.length === 0 ? (
+            <p className="muted">아직 업로드한 세션이 없습니다.</p>
+          ) : null}
+          {sessionsQuery.data !== undefined && sessionsQuery.data.length > 0 ? (
+            <ul className="sessionList">
+              {sessionsQuery.data.map((session) => (
+                <li key={session.id}>
+                  <Link href={`/sessions?id=${session.id}`}>
+                    <strong>{session.originalFilename ?? '이름 없는 녹음'}</strong>
+                    <span className={`statusBadge status-${session.status}`}>{session.status}</span>
+                    <small>{new Date(session.createdAt).toLocaleString()}</small>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+
+        <div className="card sessionDetail">
+          <h2>세션 상세</h2>
+          {selected === null ? (
+            <p className="muted">목록에서 세션을 선택하거나 새 음원을 업로드하세요.</p>
+          ) : (
+            <SessionDetail
+              feedback={feedbackQuery.data}
+              feedbackError={
+                feedbackError ??
+                (feedbackQuery.error instanceof Error ? feedbackQuery.error.message : null)
+              }
+              feedbackQueued={
+                selected.id === queuedFeedbackSessionId && feedbackQuery.data === null
+              }
+              onFeedbackRequest={() => void handleFeedbackRequest()}
+              queueingFeedback={queueingFeedback}
+              session={selected}
+            />
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function SessionDetail({
+  feedback,
+  feedbackError,
+  feedbackQueued,
+  onFeedbackRequest,
+  queueingFeedback,
+  session,
+}: {
+  feedback: FeedbackResponse | null | undefined;
+  feedbackError: string | null;
+  feedbackQueued: boolean;
+  onFeedbackRequest: () => void;
+  queueingFeedback: boolean;
+  session: SessionResponse;
+}) {
+  return (
+    <div className="stack compactStack">
+      <div>
+        <strong>{session.originalFilename ?? session.id}</strong>{' '}
+        <span className={`statusBadge status-${session.status}`}>{session.status}</span>
       </div>
-      <div className="card">
-        <h2>세션 상세</h2>
-        {selected === null ? (
-          <p className="muted">왼쪽 목록에서 세션을 선택하세요.</p>
+      {session.status === 'failed' ? (
+        <p className="error">분석에 실패했습니다. 잠시 후 다시 업로드해 주세요.</p>
+      ) : null}
+      {session.status !== 'analyzed' && session.status !== 'failed' ? (
+        <p className="muted">분석 중입니다. 완료될 때까지 이 화면이 자동 갱신됩니다.</p>
+      ) : null}
+
+      <section>
+        <h3>분석 지표</h3>
+        {session.metric === null ? (
+          <p className="muted">아직 생성된 지표가 없습니다.</p>
         ) : (
-          <dl>
-            <dt>세션 ID</dt>
-            <dd>{selected.id}</dd>
-            <dt>분석 버전</dt>
-            <dd>{selected.metric?.analyzerVersion ?? '-'}</dd>
-            <dt>Pitch stability</dt>
-            <dd>{selected.metric?.pitchStabilityCents ?? '-'}</dd>
-            <dt>Dynamic range</dt>
-            <dd>{selected.metric?.dynamicRangeSt ?? '-'}</dd>
+          <dl className="metricGrid">
+            {METRIC_ROWS.map(({ key, label, unit }) => (
+              <div key={key}>
+                <dt>{label}</dt>
+                <dd>
+                  {session.metric?.[key] ?? '-'} {session.metric?.[key] === null ? '' : unit}
+                </dd>
+              </div>
+            ))}
           </dl>
         )}
-      </div>
-    </section>
+      </section>
+
+      <section>
+        <h3>약점 플래그</h3>
+        {session.weaknessFlags.length === 0 ? (
+          <p className="muted">감지된 약점 플래그가 없습니다.</p>
+        ) : (
+          <div className="flagList">
+            {session.weaknessFlags.map((flag) => (
+              <article className="flagCard" key={flag.id}>
+                <strong>{flag.tag}</strong>
+                <span className="statusBadge">{flag.severity}</span>
+                <p>{formatEvidence(flag.evidence)}</p>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {session.status === 'analyzed' ? (
+        <section>
+          <div className="sectionHeader">
+            <h3>근거 기반 피드백</h3>
+            <button
+              className="button buttonSecondary"
+              disabled={queueingFeedback || feedbackQueued}
+              onClick={() => void onFeedbackRequest()}
+              type="button"
+            >
+              {queueingFeedback || feedbackQueued ? '피드백 생성 중...' : '피드백 생성'}
+            </button>
+          </div>
+          {feedbackError !== null ? <p className="error">{feedbackError}</p> : null}
+          {feedback === undefined || feedback === null ? (
+            <p className="muted">
+              {feedbackQueued
+                ? 'RAG 워커가 근거를 검색하고 있습니다.'
+                : '아직 생성된 피드백이 없습니다.'}
+            </p>
+          ) : (
+            <FeedbackCard feedback={feedback} />
+          )}
+        </section>
+      ) : null}
+    </div>
   );
+}
+
+function FeedbackCard({ feedback }: { feedback: FeedbackResponse }) {
+  return (
+    <article className="feedbackCard">
+      <div className="sectionHeader">
+        <span className="statusBadge">{feedback.status}</span>
+        <small className="muted">{feedback.model}</small>
+      </div>
+      <p>{feedback.body}</p>
+      <h4>출처</h4>
+      {feedback.citations.length === 0 ? (
+        <p className="muted">검색 임계값을 넘긴 근거가 없어 출처가 없습니다.</p>
+      ) : (
+        <ol className="citationList">
+          {feedback.citations.map((citation) => (
+            <li key={citation.chunkId}>
+              <strong>{citation.docTitle}</strong>
+              <code>{citation.sourcePath}</code>
+              <p>{citation.snippet}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </article>
+  );
+}
+
+function formatEvidence(evidence: Record<string, unknown>): string {
+  return Object.entries(evidence)
+    .map(([key, value]) => `${key}: ${String(value)}`)
+    .join(' · ');
 }

@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from typing import Protocol
 
 from .config import EMBEDDING_DIM, EMBEDDING_MODEL, WorkerConfig
+
+TOKEN_PATTERN = re.compile(r"[0-9A-Za-z가-힣_]+")
+TAG_TOKEN_WEIGHT = 12.0
 
 
 class EmbeddingPort(Protocol):
@@ -64,15 +68,15 @@ def ensure_embedding_dim(embedding: list[float], expected_dim: int) -> None:
 
 
 def _hash_embedding(text: str, dim: int) -> list[float]:
-    values: list[float] = []
-    counter = 0
-    while len(values) < dim:
-        digest = hashlib.sha256(f"{text}:{counter}".encode("utf-8")).digest()
-        values.extend((byte / 127.5) - 1.0 for byte in digest)
-        counter += 1
-    vector = values[:dim]
+    vector = [0.0] * dim
+    for token in TOKEN_PATTERN.findall(text.lower()):
+        digest = hashlib.sha256(token.encode("utf-8")).digest()
+        bucket = int.from_bytes(digest[:4], byteorder="big") % dim
+        sign = 1.0 if digest[4] & 1 == 0 else -1.0
+        weight = TAG_TOKEN_WEIGHT if "_" in token else 1.0
+        vector[bucket] += sign * weight
+
     norm = math.sqrt(sum(value * value for value in vector))
     if norm == 0:
         return vector
     return [value / norm for value in vector]
-

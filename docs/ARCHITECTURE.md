@@ -1,97 +1,88 @@
-# vocal-log — 시스템 아키텍처
+# SingRuler 시스템 아키텍처
 
-코인노래방 녹음을 업로드하면 **객관 지표를 시계열로 분석**하고, 발성 지식베이스(RAG)를 근거로 **세션별 피드백을 생성**하는 셀프 보컬 분석 서비스. 멀티유저 공개 서비스이며 GKE 위에서 운영한다.
+SingRuler는 사용자가 직접 녹음한 음원을 객관 지표로 분석하고, 발성 KB의 출처가 붙은 연습 피드백으로 연결한다. 원곡 대비 채점이 아니라 같은 사용자의 세션 추세를 본다.
 
-> 상세 결정 근거는 [ADR 목록](./adr/README.md) 참조. 이 문서는 전체가 어떻게 맞물리는지를 본다.
+> 이 문서는 2026-07-13 저장소 구현을 기준으로 한다. 로컬 Compose 흐름은 검증됐고 GKE/GCS 패키지는 render/validate됐지만 공개 환경에는 아직 배포하지 않았다. 결정 근거는 [ADR 목록](adr/README.md)에 있다.
 
----
+## 구조
 
-## 1. 한눈에 보는 구조
+포트폴리오용 동일 Mermaid 원본은 [architecture-diagram.mmd](portfolio/architecture-diagram.mmd)에 있다.
 
 ```mermaid
 flowchart TB
-    subgraph Client["클라이언트"]
-        FE["Next.js 정적 SPA<br/>(GCS 호스팅, ADR-011)"]
-    end
+    WEB["Next.js static web"]
+    GCS["GCS / fake-GCS audio"]
+    API["NestJS API"]
+    RQ[("redis-queue")]
+    RS[("redis-session")]
+    PG[("Postgres + pgvector")]
+    WA["worker-audio / pYIN"]
+    WR["worker-rag / grounded feedback"]
+    OAI["OpenAI embedding"]
+    GEM["Vertex Gemini"]
+    OBS["Prometheus · Grafana · Loki"]
 
-    subgraph GCP["GCP"]
-        GCS["GCS 버킷<br/>오디오 + FE + 백업<br/>(ADR-006)"]
-        Vertex["Vertex AI<br/>Gemini 생성 (ADR-008)"]
-
-        subgraph GKE["GKE Standard 클러스터 (ADR-001)"]
-            API["NestJS API<br/>인증·업로드·조회<br/>(ADR-002/007)"]
-            RQ[("redis-queue<br/>Streams (ADR-003/005)")]
-            RS[("redis-session<br/>토큰·캐시 (ADR-005/007)")]
-            PG[("Postgres + pgvector<br/>StatefulSet (ADR-005)")]
-            subgraph SpotPool["Spot 워커 풀 (2차, ADR-001)"]
-                AW["Python 오디오 워커<br/>pYIN (ADR-004)"]
-                RW["RAG 피드백 워커<br/>(ADR-008)"]
-            end
-            OBS["Prometheus·Grafana·Loki<br/>(ADR-009)"]
-        end
-    end
-
-    OpenAI["OpenAI<br/>임베딩 (ADR-008)"]
-
-    FE -->|"Signed URL"| GCS
-    FE -->|"REST"| API
-    API -->|"analysis/feedback jobs"| RQ
+    WEB --> API
+    WEB -->|"signed PUT"| GCS
+    API --> GCS
+    API --> RQ
     API --> RS
     API --> PG
-    API -.->|"발급"| GCS
-    RQ --> AW
-    AW --> PG
-    RQ --> RW
-    RW --> PG
-    RW --> OpenAI
-    RW --> Vertex
+    RQ --> WA
+    WA --> GCS
+    WA --> PG
+    RQ --> WR
+    WR --> PG
+    WR --> OAI
+    WR --> GEM
     API -.-> OBS
-    AW -.-> OBS
+    WA -.-> OBS
 ```
 
-## 2. 핵심 흐름: 업로드 → 분석 → 피드백
+## 업로드 → 분석 → 피드백
 
-1. **업로드**: 클라이언트가 API에서 업로드용 Signed URL을 받아 GCS에 직접 PUT (ADR-006). 완료 후 API에 알림 → `sessions` 생성 + `analysis:jobs` 적재 (ADR-003).
-2. **분석**: Python 워커(Spot 풀)가 스트림 소비 → pYIN으로 지표 추출 (ADR-004) → `session_metrics`·`weakness_flags` 저장.
-3. **피드백(RAG)**: API가 `POST /sessions/:id/feedback` 요청을 `feedback:jobs`에 적재 → RAG 워커가 weakness_flags로 검색 쿼리 생성 → pgvector 유사도 검색(임베딩=OpenAI) → Gemini(Vertex)로 근거 인용 피드백 생성 (ADR-008) → `feedback` 저장. 유사도 임계값 미만이면 LLM 호출 스킵.
-4. **조회**: 프론트는 현재 로그인·세션·지표 추세 화면을 제공한다. 피드백 카드와 업로드 화면은 포트폴리오 데모 캡처 전 남은 UI 작업이다. 오디오 재생은 다운로드 Signed URL 흐름을 따른다.
+1. 웹이 `POST /v1/sessions/upload-url`로 사용자 소유 세션과 Signed URL을 받는다.
+2. 브라우저가 API를 거치지 않고 오디오를 GCS에 PUT한 뒤 `POST /v1/sessions`로 완료를 확인한다.
+3. API가 `analysis:jobs`에 XADD하고, `worker-audio`가 consumer group으로 읽는다.
+4. 워커가 pYIN 지표와 `weakness_flags`를 같은 트랜잭션 경계에서 저장하고 ACK한다. 실패한 pending job은 reclaim 후 DLQ로 보낸다.
+5. 웹의 피드백 요청은 `feedback:jobs`로 분리된다.
+6. `worker-rag`는 약점 플래그를 query로 만들고 vector + trigram 후보를 RRF로 합친다.
+7. 최고 cosine이 `0.30` 미만이면 생성 호출 없이 `no_evidence`를 저장한다.
+8. 생성 결과의 citation id가 검색된 chunk id와 교집합일 때만 grounded feedback을 저장한다.
 
-## 3. 두 레이어의 역할 분리 (제품 정체성)
+## 경계와 책임
 
-> **오디오 파이프라인 = "무슨 일이 일어났는가"(지표)** → **RAG = "그래서 뭘 해야 하는가"(근거 있는 해석)**
+| 컴포넌트      | 책임                                                         | 현재 검증                                           |
+| ------------- | ------------------------------------------------------------ | --------------------------------------------------- |
+| Next.js web   | 회원가입, 업로드, polling, 지표/약점/feedback/citation/추세  | Vitest, typecheck, lint, static build               |
+| NestJS API    | 인증, 소유권, Signed URL, 세션·피드백 API, health/metrics    | unit + Postgres/Redis/fake-GCS E2E                  |
+| worker-audio  | 오디오 다운로드, pYIN, 약점 규칙, reclaim/DLQ                | 합성 신호 37 tests + Compose                        |
+| worker-rag    | KB reindex, hybrid search, gates, feedback 저장, reclaim/DLQ | 29 tests + Compose grounded smoke                   |
+| Postgres      | 사용자·세션·지표·KB·citation 감사 데이터                     | migration + E2E                                     |
+| Redis queue   | Node↔Python 비동기 작업                                      | 두 stream의 queue/pending metric 포함               |
+| Redis session | refresh token rotation 검증과 cache                          | auth tests/E2E                                      |
+| GKE/GCS       | 공개 실행·오디오/정적 웹/백업                                | Terraform validate + Kustomize render, live pending |
 
-원곡 대비 채점이 아니라 **자기 시계열 추세 분석**이 목표(레퍼런스 멜로디 확보 불가 회피). 객관 지표 + 주관 저널을 RAG로 융합하는 것이 차별점.
+## 핵심 기술 결정과 트레이드오프
 
-## 4. 컴포넌트 ↔ 비용 ↔ 클러스터 부담
+- Redis Streams: Node와 Python 사이 최소 공통 큐다. RabbitMQ 운영면을 추가하지 않는 대신 reclaim/DLQ를 직접 책임진다.
+- Signed URL: API 메모리와 네트워크를 큰 파일에서 분리한다. 대신 bucket CORS와 만료·소유권 계약을 정확히 맞춰야 한다.
+- self-host Postgres + pgvector: 한 DB에서 운영과 검색을 설명할 수 있다. 관리형 DB보다 백업·복구·PVC 운영 부담이 크다.
+- pYIN: CPU에서 재현 가능한 합성 신호 테스트가 쉽다. 실제 노이즈·다성 환경 성능은 CREPE 교체 trigger로 남긴다.
+- similarity/citation gate: 답변률보다 근거 정합을 우선한다. KB가 빈약하면 `no_evidence`가 늘어난다.
+- 정적 Next.js: 프론트 Pod/SSR 비용을 없앤다. cross-origin cookie/CORS, GCS 앞단 HTTPS/DNS 구성이 필요하다.
+- GKE Standard: 배포·상태ful 운영을 포트폴리오에서 보여주지만, 개인 MVP에는 비용과 운영 복잡도가 크다.
 
-| 컴포넌트                    | 위치             | 클러스터 메모리 | 비용                  |
-| --------------------------- | ---------------- | --------------- | --------------------- |
-| NestJS API                  | GKE default 풀   | 사용            | 노드 비용에 포함      |
-| Python 워커(오디오/RAG)     | GKE Spot 풀(2차) | 사용(저렴)      | Spot 60~91%↓          |
-| Postgres+pgvector           | GKE StatefulSet  | **사용(큼)**    | self-host(무료, 학습) |
-| redis-queue / redis-session | GKE              | 사용(작음)      | 무료                  |
-| Prometheus·Grafana·Loki     | GKE              | 사용            | 무료(Loki 저장은 GCS) |
-| ArgoCD(2차)                 | GKE              | 사용            | 무료                  |
-| **프론트(Next 정적)**       | **GCS**          | **0**           | 사실상 0              |
-| 오디오/백업                 | GCS              | 0               | 저장량 비례(소액)     |
-| 임베딩/생성                 | 외부 API/Vertex  | 0               | 피드백 1건 ~1원대     |
+## 관측성과 오류 처리
 
-예산 상한 ~₩100,000/월. 컨트롤플레인 무료(GKE 크레딧), 노드 1대 + LB ≈ ₩95k. Spot 워커 풀·LB 최소화로 방어.
+- API: 전역 response envelope/exception filter, Pino stdout, `/v1/system/health`, `/v1/system/metrics`.
+- 큐: `analysis:jobs`와 `feedback:jobs`의 length/pending gauge.
+- worker-audio: 처리·실패·duration Prometheus metrics, pending reclaim, DLQ.
+- worker-rag: 구조화 로그, pending reclaim, DLQ. 전용 duration metric은 남은 작업이다.
+- Kubernetes: API probe, Postgres/Redis probe, rollout 순서, backup CronJob failure alert.
 
-## 5. 단계적 진화 (1차 MVP → 2차 고도화)
+Loki 매니페스트만으로 GKE stdout 수집이 완성되지는 않는다. Alloy/Promtail 같은 수집 경로는 공개 배포 전 남은 운영 항목이다.
 
-| 영역               | 1차 (MVP)                      | 2차 (고도화)                           |
-| ------------------ | ------------------------------ | -------------------------------------- |
-| 노드 풀 (ADR-001)  | 단일 풀                        | Spot worker 풀 분리 + taint/toleration |
-| CD (ADR-010)       | GitHub Actions `kubectl apply` | ArgoCD GitOps                          |
-| 트레이싱 (ADR-009) | 보류(OTel 여지)                | OpenTelemetry 추가                     |
+## 배포 상태
 
-## 6. 측정 후 재결정 (교체 트리거)
-
-- 피치: pYIN → CREPE (재현성·합성 신호 정확도)
-- 임베딩: OpenAI → BGE-M3/Solar (Recall@k)
-- DB: self-host → Cloud SQL (운영 부담; pgvector 지원·dump→import 확인됨)
-
-## 7. 출발점
-
-`iflov/barebones` NestJS 스캐폴드 기반. 이미 포함: 전역 Validation/Exception/Response(표준 포맷 `{ code, message, data }`), Redis/Cache/BullMQ, Prometheus(`prom-client`)·pino·**pino-loki**, Health Check, Swagger, Auth 시작점, Docker Compose. **교체 필요**: 기본 DB MariaDB → Postgres+pgvector (ADR-005).
+저장소는 기존 GKE 클러스터를 전제로 한다. Terraform은 GCS와 Spot worker pool을 관리하고, Kubernetes는 stateful dependencies부터 migration, API, 두 worker, 관측성까지 선언한다. 실제 project/IAM/Artifact Registry/DNS/Secret과 live rollout 증거는 아직 없다. 따라서 “GKE에서 운영 중”이 아니라 “GKE 배포 패키지 검증 완료, 공개 rollout 대기”가 정확한 표현이다.

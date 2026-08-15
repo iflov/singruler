@@ -3,15 +3,18 @@ import Link from 'next/link';
 export default function HomePage() {
   return (
     <section className="card">
-      <p className="muted">Week 2 preview</p>
-      <h1>내 코인노래방 녹음 지표 추세</h1>
-      <p>분석된 세션 목록과 pYIN 기반 지표 추세를 확인합니다.</p>
+      <p className="muted">SingRuler portfolio MVP</p>
+      <h1>녹음을 객관 지표와 근거 있는 연습 피드백으로</h1>
+      <p>
+        직접 녹음한 음원을 업로드하면 pYIN 기반 지표와 약점 변화를 분석하고, 발성 KB
+        출처가 붙은 피드백을 확인할 수 있습니다.
+      </p>
       <div className="navLinks">
         <Link className="button" href="/login">
-          로그인
+          회원가입 또는 로그인
         </Link>
-        <Link className="button buttonSecondary" href="/trends">
-          추세 보기
+        <Link className="button buttonSecondary" href="/sessions">
+          분석 세션 보기
         </Link>
       </div>
     </section>

@@ -24,6 +24,8 @@ function createMocks(options: { pendingError?: Error; redisEnabled?: boolean } =
   const configService = new ConfigService({
     ANALYSIS_GROUP: 'audio-workers',
     ANALYSIS_STREAM: 'analysis:jobs',
+    FEEDBACK_GROUP: 'rag-workers',
+    FEEDBACK_STREAM: 'feedback:jobs',
   });
 
   new StreamsQueueMetricsService(metricsService as never, redisService as never, configService);
@@ -45,12 +47,17 @@ describe('StreamsQueueMetricsService', () => {
     const metrics = await registry.metrics();
 
     expect(redisClient.xlen).toHaveBeenCalledWith('analysis:jobs');
+    expect(redisClient.xlen).toHaveBeenCalledWith('feedback:jobs');
     expect(redisClient.xpending).toHaveBeenCalledWith('analysis:jobs', 'audio-workers');
+    expect(redisClient.xpending).toHaveBeenCalledWith('feedback:jobs', 'rag-workers');
     expect(metrics).toContain('test_streams_queue_length{stream="analysis:jobs"} 4');
+    expect(metrics).toContain('test_streams_queue_length{stream="feedback:jobs"} 4');
     expect(metrics).toContain('test_streams_queue_pending{');
     expect(metrics).toContain('stream="analysis:jobs"');
     expect(metrics).toContain('group="audio-workers"');
     expect(metrics).toContain('} 2');
+    expect(metrics).toContain('stream="feedback:jobs"');
+    expect(metrics).toContain('group="rag-workers"');
   });
 
   it('defaults pending count to 0 when the consumer group has not been created', async () => {
@@ -62,6 +69,8 @@ describe('StreamsQueueMetricsService', () => {
     expect(metrics).toContain('stream="analysis:jobs"');
     expect(metrics).toContain('group="audio-workers"');
     expect(metrics).toContain('} 0');
+    expect(metrics).toContain('stream="feedback:jobs"');
+    expect(metrics).toContain('group="rag-workers"');
   });
 
   it('defaults gauges to 0 when Redis queue metrics are disabled', async () => {
@@ -74,5 +83,8 @@ describe('StreamsQueueMetricsService', () => {
     expect(metrics).toContain('stream="analysis:jobs"');
     expect(metrics).toContain('group="audio-workers"');
     expect(metrics).toContain('} 0');
+    expect(metrics).toContain('test_streams_queue_length{stream="feedback:jobs"} 0');
+    expect(metrics).toContain('stream="feedback:jobs"');
+    expect(metrics).toContain('group="rag-workers"');
   });
 });

@@ -17,8 +17,8 @@ import {
   type AuthUser,
   clearAccessToken,
   refreshAccessToken,
-  setAuthInvalidationHandler,
   setAccessToken,
+  setAuthInvalidationHandler,
 } from './api';
 
 type AuthStatus = 'authenticated' | 'loading' | 'unauthenticated';
@@ -27,6 +27,7 @@ interface AuthContextValue {
   bootstrap: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  register: (email: string, password: string) => Promise<void>;
   status: AuthStatus;
   user: AuthUser | null;
 }
@@ -38,12 +39,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<AuthUser | null>(null);
 
-  const applyAuthPayload = useCallback((payload: AuthPayload) => {
-    queryClient.clear();
-    setAccessToken(payload.accessToken);
-    setUser(payload.user);
-    setStatus('authenticated');
-  }, [queryClient]);
+  const applyAuthPayload = useCallback(
+    (payload: AuthPayload) => {
+      queryClient.clear();
+      setAccessToken(payload.accessToken);
+      setUser(payload.user);
+      setStatus('authenticated');
+    },
+    [queryClient],
+  );
 
   const invalidateAuthState = useCallback(() => {
     queryClient.clear();
@@ -77,6 +81,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applyAuthPayload],
   );
 
+  const register = useCallback(
+    async (email: string, password: string) => {
+      await apiFetch<{ user: AuthUser }>(
+        '/v1/auth/register',
+        {
+          body: JSON.stringify({ email, password }),
+          headers: { 'content-type': 'application/json' },
+          method: 'POST',
+        },
+        { retryOnUnauthorized: false },
+      );
+      await login(email, password);
+    },
+    [login],
+  );
+
   const logout = useCallback(async () => {
     try {
       await apiFetch<{ loggedOut: true }>('/v1/auth/logout', { method: 'POST' });
@@ -96,8 +116,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [invalidateAuthState]);
 
   const value = useMemo(
-    () => ({ bootstrap, login, logout, status, user }),
-    [bootstrap, login, logout, status, user],
+    () => ({ bootstrap, login, logout, register, status, user }),
+    [bootstrap, login, logout, register, status, user],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -5,8 +5,8 @@ import {
   clearAccessToken,
   getAccessToken,
   refreshAccessToken,
-  setAuthInvalidationHandler,
   setAccessToken,
+  setAuthInvalidationHandler,
   unwrap,
 } from './api';
 

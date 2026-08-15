@@ -9,19 +9,26 @@ type RedisPendingSummary = [number | string, string | null, string | null, unkno
 
 @Injectable()
 export class StreamsQueueMetricsService {
-  private readonly group: string;
   private readonly lengthGauge: Gauge<'stream'>;
   private readonly logger = new Logger(StreamsQueueMetricsService.name);
   private readonly pendingGauge: Gauge<'stream' | 'group'>;
-  private readonly stream: string;
+  private readonly streams: Array<{ group: string; stream: string }>;
 
   constructor(
     metricsService: MetricsService,
     private readonly redisService: RedisService,
     configService: ConfigService,
   ) {
-    this.stream = configService.get<string>('ANALYSIS_STREAM') ?? 'analysis:jobs';
-    this.group = configService.get<string>('ANALYSIS_GROUP') ?? 'audio-workers';
+    this.streams = [
+      {
+        group: configService.get<string>('ANALYSIS_GROUP') ?? 'audio-workers',
+        stream: configService.get<string>('ANALYSIS_STREAM') ?? 'analysis:jobs',
+      },
+      {
+        group: configService.get<string>('FEEDBACK_GROUP') ?? 'rag-workers',
+        stream: configService.get<string>('FEEDBACK_STREAM') ?? 'feedback:jobs',
+      },
+    ];
 
     const registry = metricsService.getRegistry();
     const prefix = metricsService.getPrefix();
@@ -32,8 +39,10 @@ export class StreamsQueueMetricsService {
       (registry.getSingleMetric(lengthMetricName) as Gauge<'stream'> | undefined) ??
       new Gauge({
         collect: async () => {
-          const length = await this.collectLength();
-          this.lengthGauge.set({ stream: this.stream }, length);
+          for (const { stream } of this.streams) {
+            const length = await this.collectLength(stream);
+            this.lengthGauge.set({ stream }, length);
+          }
         },
         help: 'Current Redis Streams queue length',
         labelNames: ['stream'],
@@ -45,8 +54,10 @@ export class StreamsQueueMetricsService {
       (registry.getSingleMetric(pendingMetricName) as Gauge<'stream' | 'group'> | undefined) ??
       new Gauge({
         collect: async () => {
-          const pending = await this.collectPending();
-          this.pendingGauge.set({ group: this.group, stream: this.stream }, pending);
+          for (const { group, stream } of this.streams) {
+            const pending = await this.collectPending(stream, group);
+            this.pendingGauge.set({ group, stream }, pending);
+          }
         },
         help: 'Current Redis Streams pending entries for a consumer group',
         labelNames: ['stream', 'group'],
@@ -55,7 +66,7 @@ export class StreamsQueueMetricsService {
       });
   }
 
-  private async collectLength(): Promise<number> {
+  private async collectLength(stream: string): Promise<number> {
     const client = this.redisService.getClient();
 
     if (client === null) {
@@ -63,14 +74,14 @@ export class StreamsQueueMetricsService {
     }
 
     try {
-      return await client.xlen(this.stream);
+      return await client.xlen(stream);
     } catch (error) {
-      this.logger.warn({ err: error, stream: this.stream }, 'Failed to collect stream length');
+      this.logger.warn({ err: error, stream }, 'Failed to collect stream length');
       return 0;
     }
   }
 
-  private async collectPending(): Promise<number> {
+  private async collectPending(stream: string, group: string): Promise<number> {
     const client = this.redisService.getClient();
 
     if (client === null) {
@@ -78,10 +89,7 @@ export class StreamsQueueMetricsService {
     }
 
     try {
-      const summary = (await client.xpending(
-        this.stream,
-        this.group,
-      )) as unknown as RedisPendingSummary;
+      const summary = (await client.xpending(stream, group)) as unknown as RedisPendingSummary;
 
       return Number(summary[0] ?? 0);
     } catch (error) {
@@ -89,10 +97,7 @@ export class StreamsQueueMetricsService {
         return 0;
       }
 
-      this.logger.warn(
-        { err: error, group: this.group, stream: this.stream },
-        'Failed to collect stream pending count',
-      );
+      this.logger.warn({ err: error, group, stream }, 'Failed to collect stream pending count');
       return 0;
     }
   }

@@ -22,9 +22,15 @@
           "expr": "app_streams_queue_length{stream=\"analysis:jobs\"}",
           "legendFormat": "{{stream}}",
           "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "app_streams_queue_length{stream=\"feedback:jobs\"}",
+          "legendFormat": "{{stream}}",
+          "refId": "B"
         }
       ],
-      "title": "Queue Length (analysis:jobs)",
+      "title": "Queue Lengths",
       "type": "timeseries"
     },
     {
@@ -42,6 +48,12 @@
           "expr": "app_streams_queue_pending{stream=\"analysis:jobs\",group=\"audio-workers\"}",
           "legendFormat": "{{group}}",
           "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "app_streams_queue_pending{stream=\"feedback:jobs\",group=\"rag-workers\"}",
+          "legendFormat": "{{group}}",
+          "refId": "B"
         }
       ],
       "title": "Pending (Unacked) Jobs",

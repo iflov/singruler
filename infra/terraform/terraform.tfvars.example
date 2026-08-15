@@ -1,5 +1,8 @@
 project_id         = "singruler-prod"
 region             = "asia-northeast3"
 cluster_name       = "singruler-gke"
+cluster_location   = "asia-northeast3-a"
 audio_bucket_name  = "singruler-prod-audio"
+web_bucket_name    = "singruler-prod-web"
+web_domain         = "singruler.example.com"
 backup_bucket_name = "singruler-prod-backup"

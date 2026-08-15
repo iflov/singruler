@@ -1,115 +1,131 @@
 # SingRuler
 
-![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20planned-lightgrey)
-![Status](https://img.shields.io/badge/status-Week4%20portfolio%20docs-blue)
+코인노래방에서 직접 녹음한 음원을 업로드하면 pYIN 기반 지표와 약점 변화를 분석하고, 발성 지식베이스의 출처가 붙은 연습 피드백을 제공하는 멀티유저 서비스입니다. 원곡 점수 대신 사용자 자신의 세션 추세를 봅니다.
 
-코인노래방 녹음을 업로드하면 객관 지표를 시계열로 분석하고, 발성 KB(RAG)를 근거로 세션별 피드백을 생성하는 멀티유저 보컬 분석 서비스입니다. 원곡 채점이 아니라 사용자 본인 세션의 추세와 약점 변화를 보는 데 집중합니다.
+> 현재 상태: 공개 GKE 환경에서 회원가입 → GCS 업로드 → pYIN 분석 → RAG 피드백/citation 수직 흐름을 검증했습니다. 현재 공개 RAG 데모는 외부 모델 대신 deterministic fake provider를 사용하며, OpenAI/Vertex live 호출은 아직 검증하지 않았습니다.
 
-- 실 서비스 URL: 배포 확정 후 기입 예정
+- 공개 웹: **[https://singruler.8-233-110-30.sslip.io](https://singruler.8-233-110-30.sslip.io)**
+- API health: **[https://api.34-128-139-202.sslip.io/v1/system/health](https://api.34-128-139-202.sslip.io/v1/system/health)**
+- 현재 상태 근거: [포트폴리오 준비 상태](docs/verification/portfolio-readiness-2026-07-13.md)
 - 아키텍처 정본: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 결정 근거: [docs/adr/README.md](docs/adr/README.md)
-- 포트폴리오 문서: [docs/portfolio/README.md](docs/portfolio/README.md)
+- 기술 결정: [ADR 목록](docs/adr/README.md)
+- 포트폴리오 산출물: [docs/portfolio/README.md](docs/portfolio/README.md)
 
-## 아키텍처
+## 핵심 사용자 흐름
 
-아래 다이어그램은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)의 구조를 포트폴리오용으로 추출한 것입니다. 원본 Mermaid 소스는 [docs/portfolio/architecture-diagram.mmd](docs/portfolio/architecture-diagram.mmd)에 있습니다.
+1. 이메일로 회원가입·로그인합니다.
+2. 브라우저가 API에서 Signed URL을 받고 음원을 GCS 또는 로컬 fake-GCS에 직접 PUT합니다.
+3. API가 `analysis:jobs`를 적재하고 `worker-audio`가 pYIN 지표와 `weakness_flags`를 Postgres에 저장합니다.
+4. 사용자가 피드백을 요청하면 API가 `feedback:jobs`를 적재합니다.
+5. `worker-rag`가 pgvector + `pg_trgm` 검색, 유사도 gate, citation 교집합 검증을 거쳐 피드백을 저장합니다.
+6. 웹에서 전체 지표, 약점, 피드백 본문과 KB 출처, 세션 추세를 확인합니다.
+
+## 실제 구현 아키텍처
+
+실선은 공개 GKE 환경에서 검증한 데이터 흐름입니다. 외부 OpenAI/Vertex 경로는 구현만 존재하고 live credential 검증 전이므로 점선으로 구분합니다. 원본 Mermaid는 [architecture-diagram.mmd](docs/portfolio/architecture-diagram.mmd)에 있습니다.
 
 ```mermaid
 flowchart TB
-    FE["Next.js 정적 SPA<br/>GCS 호스팅"]
-    GCS["GCS<br/>오디오, 프론트엔드, 백업"]
-    API["NestJS API<br/>인증, 업로드, 세션, 피드백 API"]
-    RQ[("redis-queue<br/>analysis:jobs, feedback:jobs")]
-    RS[("redis-session<br/>리프레시 토큰, 캐시")]
-    PG[("Postgres 16 + pgvector<br/>세션, 지표, KB, 피드백")]
-    AW["Python worker-audio<br/>librosa pYIN"]
-    RW["Python worker-rag<br/>하이브리드 검색 + 근거 생성"]
-    OpenAI["OpenAI<br/>text-embedding-3-large"]
-    Vertex["Vertex AI<br/>Gemini Flash"]
-    OBS["Prometheus, Grafana, Loki"]
+    WEB["Next.js 정적 웹<br/>회원가입 · 업로드 · 결과 · citation · 추세"]
+    GCS["GCS<br/>사용자 오디오"]
+    API["NestJS API<br/>인증 · 소유권 · Signed URL · 세션 · 피드백"]
+    RQ[("redis-queue<br/>analysis:jobs · feedback:jobs")]
+    RS[("redis-session<br/>refresh 회전 · 캐시")]
+    PG[("Postgres 16 + pgvector<br/>세션 · 지표 · KB · 피드백")]
+    AUDIO["worker-audio<br/>librosa pYIN · weakness rules"]
+    RAG["worker-rag<br/>hybrid search · similarity/citation gates"]
+    FAKE["deterministic fake provider<br/>현재 공개 데모"]
+    OPENAI["OpenAI embedding<br/>구현됨 · live 검증 대기"]
+    VERTEX["Vertex Gemini<br/>구현됨 · live 검증 대기"]
+    OBS["Prometheus · Grafana · Loki<br/>GKE 배포 · stdout 수집 경로 보강 대기"]
 
-    FE -->|"REST"| API
-    FE -->|"Signed URL PUT/GET"| GCS
-    API -->|"Signed URL 발급"| GCS
+    WEB -->|"REST + refresh cookie"| API
+    WEB -->|"Signed PUT"| GCS
+    API -->|"Signed URL"| GCS
     API -->|"XADD"| RQ
     API --> RS
     API --> PG
-    RQ --> AW
-    AW --> GCS
-    AW --> PG
-    RQ --> RW
-    RW --> PG
-    RW --> OpenAI
-    RW --> Vertex
+    RQ -->|"XREADGROUP analysis"| AUDIO
+    AUDIO --> GCS
+    AUDIO -->|"metrics + flags"| PG
+    RQ -->|"XREADGROUP feedback"| RAG
+    RAG --> PG
+    RAG --> FAKE
+    RAG -.-> OPENAI
+    RAG -.-> VERTEX
     API -.-> OBS
-    AW -.-> OBS
+    AUDIO -.-> OBS
 ```
 
-## 핵심 흐름
+## 로컬 실행
 
-1. 로그인한 사용자가 API에서 Signed URL을 받고 브라우저가 GCS/fake-GCS에 녹음을 직접 업로드합니다.
-2. API가 `analysis:jobs`에 작업을 넣으면 `worker-audio`가 pYIN 기반 지표와 `weakness_flags`를 저장합니다.
-3. API의 피드백 요청이 `feedback:jobs`를 적재하면 `worker-rag`가 이를 소비해 `weakness_flags`를 검색 쿼리로 만들고, pgvector + `pg_trgm` 하이브리드 검색과 KB citation 검증을 거쳐 피드백을 저장합니다.
-4. 웹 앱은 현재 로그인, 세션 목록/상세, 지표 추세 화면을 정적 export로 제공합니다. 업로드 화면과 피드백 카드 캡처는 배포 데모 전 남은 UI 작업입니다.
-
-## 구현 현황
-
-| 영역                         | 상태                                                                     | 근거                                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| 인증 + 업로드 API            | 구현됨                                                                   | `src/auth`, `src/sessions`, `test/app.e2e-spec.ts`                                                              |
-| 오디오 지표 + 약점 플래그    | 구현됨                                                                   | `worker-audio`, `src/database/migrations/1782373300000-AddPitchMetrics.ts`, `1782374400000-AddWeaknessFlags.ts` |
-| RAG 피드백 백엔드            | 구현됨                                                                   | `worker-rag`, `src/feedback`, `1782376600000-CreateKbAndFeedback.ts`                                            |
-| 정적 웹 프리뷰               | 로그인/세션/추세까지 구현됨                                              | `apps/web/app/login`, `apps/web/app/sessions`, `apps/web/app/trends`                                            |
-| GKE/Terraform/k8s 매니페스트 | 클러스터·API·worker-audio·백업·관측성 구현됨, worker-rag Deployment 대기 | `infra/terraform`, `infra/k8s`, `infra/argocd`                                                                  |
-| 공개 배포 데모 GIF           | 배포 캡처 대기                                                           | [docs/portfolio/demo-capture-guide.md](docs/portfolio/demo-capture-guide.md)                                    |
-
-## 빠른 시작
-
-사전 요구사항: Docker, Node.js 24+, Corepack/Yarn, 워커 직접 실행 시 Python 3.11+.
+사전 요구사항: Docker, Node.js 24+, Corepack/Yarn.
 
 ```bash
 cp .env.example .env
 docker compose up -d --build
+docker compose run --rm worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
 curl http://localhost:3000/v1/system/health
 ```
 
-compose 스택은 Postgres+pgvector, redis(큐), redis-session, fake-GCS, NestJS API, `worker-audio`, Prometheus, Grafana, Loki를 띄웁니다. `worker-rag`는 로컬에서 피드백 잡을 테스트할 때 Python 프로세스로 직접 실행합니다:
+`migrate` 서비스가 빈 Postgres에도 migration을 먼저 적용한 뒤 API와 두 Python worker를 시작합니다. 로컬 `worker-rag`는 외부 API 비용이 없는 fake provider를 기본 사용하며, 저장소의 자체 작성 [demo KB](kb/)를 검색합니다.
 
-```bash
-python3 -m venv .venv-worker-rag
-. .venv-worker-rag/bin/activate
-pip install -r worker-rag/requirements.txt
-PYTHONPATH=worker-rag WORKER_RAG_FAKE_PROVIDERS=1 WORKER_ONCE=true python -m worker_rag
-```
-
-웹만 로컬에서 개발할 때:
+웹 실행:
 
 ```bash
 cd apps/web
-corepack yarn install
+corepack yarn install --frozen-lockfile
 NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 ```
 
-## 배포 형태
+브라우저에서 `http://localhost:3002`를 열고 회원가입 → 업로드 → 분석 → 피드백 → 출처 흐름을 확인합니다.
 
-인프라는 [infra/terraform](infra/terraform)에 선언되고 쿠버네티스 매니페스트는 [infra/k8s](infra/k8s)에 있습니다. 의도한 프로덕션 경로는 GKE/GCS/IAM/Artifact Registry용 Terraform, 그다음 API·워커·관측성·백업 CronJob을 위한 쿠버네티스 매니페스트 또는 ArgoCD 앱입니다. 현재 체크아웃에는 API·worker-audio·백업·관측성 매니페스트가 있으며, 전체 GKE RAG 데모 전에 worker-rag는 아직 배포 매니페스트가 필요합니다.
+## Fresh 검증 결과
 
-## 스택
+2026-07-13 기준:
 
-| 레이어         | 선택                                                | ADR                                                     |
-| -------------- | --------------------------------------------------- | ------------------------------------------------------- |
-| 오케스트레이션 | GKE Standard, 단계적 default/Spot 워커 풀           | [ADR-001](docs/adr/ADR-001-deployment-orchestration.md) |
-| API            | NestJS                                              | [ADR-002](docs/adr/ADR-002-api-gateway.md)              |
-| 큐             | Node↔Python 잡을 위한 Redis Streams                 | [ADR-003](docs/adr/ADR-003-job-queue.md)                |
-| 오디오         | 포트 뒤의 Python + librosa pYIN                     | [ADR-004](docs/adr/ADR-004-audio-pitch-extraction.md)   |
-| 데이터         | self-host Postgres 16 + pgvector, 역할별 Redis 분리 | [ADR-005](docs/adr/ADR-005-data-storage.md)             |
-| 스토리지       | GCS Signed URL과 라이프사이클                       | [ADR-006](docs/adr/ADR-006-object-storage.md)           |
-| 인증           | argon2id, JWT access, 회전 refresh, OAuth 2.1 PKCE  | [ADR-007](docs/adr/ADR-007-authentication.md)           |
-| RAG            | OpenAI 임베딩 + Vertex Gemini 생성                  | [ADR-008](docs/adr/ADR-008-llm-embedding.md)            |
-| 관측성         | Prometheus, Grafana, Loki                           | [ADR-009](docs/adr/ADR-009-observability.md)            |
-| IaC/CD         | Terraform, GitHub Actions 목표, kubectl→ArgoCD      | [ADR-010](docs/adr/ADR-010-cicd-iac.md)                 |
-| 프론트엔드     | GCS로 Next.js 정적 export                           | [ADR-011](docs/adr/ADR-011-frontend.md)                 |
+| 검증                                             |                                                                                                     결과 |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------: |
+| NestJS unit                                      |                                                                              36 suites, 231 tests passed |
+| API/Postgres/Redis/fake-GCS E2E                  |                                                                                          13 tests passed |
+| worker-audio                                     |                                                                                          37 tests passed |
+| worker-rag                                       |                                                                   29 passed, 4 environment-gated skipped |
+| apps/web                                         |                                                                                          19 tests passed |
+| lint / typecheck / root build / web static build |                                                                                                   passed |
+| Compose RAG reindex + feedback                   |                                                                 4 docs indexed, grounded citation stored |
+| 로컬 사용자 수직 흐름                            |                                회원가입 → Signed upload → 분석 → grounded/no-evidence → citation UI 확인 |
+| 오류 처리 smoke                                  |                               누락 객체 작업 4회 delivery 후 `analysis:dlq`, 두 consumer group pending 0 |
+| Compose, Kustomize, Terraform fmt/validate       |                                                                                                   passed |
+| 공개 HTTPS                                       |                                                            web 200 (`0.115s`), API health 200 (`0.050s`) |
+| GKE rollout                                      |       API, Postgres, Redis 2개, worker 2개, observability Running; migration Completed; Pending/Failed 0 |
+| 공개 수직 E2E                                    | 13초: register 201 → login 200 → GCS PUT 200 → confirm 200 → analyzed → feedback 202 → grounded citation |
+| Redis Streams drain                              |                                   `analysis:jobs`, `feedback:jobs` consumer group 모두 pending 0 / lag 0 |
+| Backup/restore drill                             |                       9,489-byte gzip SQL 생성·임시 DB 복원·public tables 12개 검증 후 임시 DB 삭제 완료 |
 
-## 데모 미디어
+재현 명령은 [검증 스택](docs/verification/portfolio-readiness-2026-07-13.md)과 CI workflow에 있습니다. RAG gate·오프라인 지연·비용 산식은 [RAG 평가 기록](docs/verification/rag-evaluation-latency-cost.md)에 분리했습니다.
 
-최종 README 데모 자산은 실제 로컬 또는 GKE 캡처 후 `docs/portfolio/assets/demo.gif`가 되어야 합니다. 캡처 체크리스트, 시크릿 스캔, 정리 절차, ffmpeg 변환 명령은 [docs/portfolio/demo-capture-guide.md](docs/portfolio/demo-capture-guide.md)에 문서화되어 있습니다. 배포 URL과 업로드/피드백 카드 UI가 준비되기 전까지, 이 README는 낡거나 가짜인 GIF를 임베드하지 않고 의도적으로 가이드를 링크합니다.
+## 배포 패키지
+
+- `infra/k8s`: Namespace, Postgres, Redis 2개, migration Job, API, worker-audio, worker-rag, backup, observability.
+- `scripts/deploy-k8s.sh`: stateful dependency → migration → API/workers 순서와 Secret 사전 조건을 강제합니다.
+- `infra/terraform`: Spot worker pool, audio/web/backup GCS, 정적 웹용 글로벌 HTTPS LB/CDN/인증서를 관리합니다. 이번 배포의 Terraform 변경 결과는 `11 added / 0 changed / 0 destroyed`였고 web/API 인증서가 모두 `Active`임을 확인했습니다.
+- `scripts/deploy-web.sh`: Next.js static export를 Terraform-managed web bucket으로 동기화합니다.
+- `.github/workflows/ci.yml`: API, web, 두 worker와 세 컨테이너 이미지를 검증합니다. 실제 push/deploy 단계는 credential 구성 전까지 넣지 않았습니다.
+
+GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load balancer를 실제 생성했고 `asia-northeast3-a`에서 서비스가 실행 중입니다. 운영 Secret과 project 식별자는 문서에 기록하지 않습니다.
+
+## 포트폴리오 자료
+
+- [60~90초 데모 시나리오](docs/portfolio/demo-capture-guide.md)
+- [아키텍처 Mermaid 원본](docs/portfolio/architecture-diagram.mmd)
+- [문제·해법·기술 결정·트레이드오프](docs/portfolio/portfolio-narrative.md)
+- [RAG 평가·지연·비용](docs/verification/rag-evaluation-latency-cost.md)
+- [7월 MVP 계획](docs/plans/july-portfolio-mvp.md)
+
+## 남은 위험
+
+- 실제 OpenAI/Vertex 호출의 품질·token usage·provider p50/p95가 아직 없습니다. 공개 E2E의 `gemini-2.5-flash` 모델 필드는 fake provider 구성값이며 실제 Gemini 호출 증거가 아닙니다.
+- Google OAuth callback은 공개 환경에서 아직 검증하지 않았습니다.
+- worker-rag는 로그·DLQ·queue gauge가 있으나 전용 처리시간 Prometheus metric은 아직 없습니다.
+- Loki는 실행 중이지만 GKE stdout을 수집하는 경로는 아직 검증하지 않았습니다.
+- 60~90초 데모 GIF/영상 캡처가 남았습니다.

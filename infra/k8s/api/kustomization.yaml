@@ -5,3 +5,5 @@ resources:
   - configmap.yaml
   - deployment.yaml
   - service.yaml
+  - managed-certificate.yaml
+  - ingress.yaml

@@ -49,7 +49,7 @@ def main() -> int:
 
 def ensure_consumer_group(redis_client: Redis, config: WorkerConfig) -> None:
     try:
-        redis_client.xgroup_create(config.stream, config.group, id="$", mkstream=True)
+        redis_client.xgroup_create(config.stream, config.group, id="0-0", mkstream=True)
         logger.info("Created Redis consumer group %s on %s", config.group, config.stream)
     except ResponseError as error:
         if "BUSYGROUP" not in str(error):
@@ -187,4 +187,3 @@ def process_message(
 
 if __name__ == "__main__":
     sys.exit(main())
-

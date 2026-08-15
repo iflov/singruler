@@ -1,24 +1,24 @@
 # docs/plans — 슬라이스 계획 인덱스 + 교차 계약
 
-> 이 디렉토리는 **배포 가능한 수직 슬라이스 단위 구현 계획**의 모음이다. 각 문서는 다른 구현 에이전트(Codex 등)에게 작업을 넘기는 정본이며, 모두 `Status: DRAFT (pending approval)` — **실행 승인 전 코드 변경 없음**.
-> 이 README는 오케스트레이터(계획 검토) 패스의 산출물로, **단일 슬라이스가 볼 수 없는 교차 의존·소유권 경계**를 고정한다. 슬라이스 문서와 충돌 시 **이 교차 계약이 우선**한다.
+> 이 디렉토리는 수직 슬라이스 계획과 당시의 교차 계약을 보존한다. 계획 문서의 `DRAFT` 표시는 작성 당시 상태이며 현재 구현 여부를 뜻하지 않는다.
+> 아래 상태표는 2026-07-13 코드와 fresh 검증 기준이다. 세부 현재 상태는 [portfolio readiness](../verification/portfolio-readiness-2026-07-13.md)를 우선한다.
 
 ## 1. 슬라이스 카탈로그 & 상태
 
-| 슬라이스                                            | ROADMAP    | 코드 현황                                    | 계획 문서                             |
-| --------------------------------------------------- | ---------- | -------------------------------------------- | ------------------------------------- |
-| DB→Postgres+pgvector, 인증 1차                      | Week1      | **구현됨**                                   | `week1-db-pgvector-auth.md`           |
-| 업로드(Signed URL→GCS→큐)                           | Week1      | **구현됨**                                   | `week1-upload-slice.md`               |
-| pYIN 실 오디오 지표                                 | Week2      | **구현됨**(문서는 DRAFT)                     | `week2-audio-metrics-slice.md`        |
-| 약점 플래그(지표→임계→weakness_flags)               | Week2      | 미구현                                       | `week2-weakness-flags-slice.md`       |
-| 추세 차트 SPA + /trends·/sessions + cross-site 인증 | Week2      | 미구현                                       | `week2-frontend-trend-chart-slice.md` |
-| 관측성(Prom/Grafana/Loki + 큐·워커 지표)            | Week2      | 스택 **일부 로컬 존재**, k8s/워커지표 미구현 | `week2-observability-slice.md`        |
-| 배포 백본(Terraform GKE + k8s 매니페스트)           | Week1 공백 | 미구현                                       | `infra-terraform-gke-slice.md`        |
-| RAG 피드백(KB 임베딩 + 하이브리드 검색 + citation)  | Week3      | 미구현                                       | `week3-rag-feedback-slice.md`         |
-| OAuth 2.1 구글(PKCE)                                | Week3      | 미구현                                       | `week3-oauth-google-slice.md`         |
-| 세션 저널 + 자연어 Q&A(RAG/SQL 라우팅)              | Week4      | 미구현(컷 가능)                              | `week4-journal-nlqa-slice.md`         |
-| 운영 하드닝(rate limit·Lifecycle·백업·2차 고도화)   | Week4      | 미구현                                       | `week4-hardening-ops-slice.md`        |
-| 포트폴리오(README·다이어그램·데모·서사)             | Week4      | 미구현                                       | `week4-portfolio-slice.md`            |
+| 슬라이스                                           | ROADMAP    | 코드 현황                                     | 계획 문서                             |
+| -------------------------------------------------- | ---------- | --------------------------------------------- | ------------------------------------- |
+| DB→Postgres+pgvector, 인증 1차                     | Week1      | **구현·E2E 검증**                             | `week1-db-pgvector-auth.md`           |
+| 업로드(Signed URL→GCS→큐)                          | Week1      | **구현·E2E 검증**                             | `week1-upload-slice.md`               |
+| pYIN 실 오디오 지표                                | Week2      | **구현·합성 신호 검증**                       | `week2-audio-metrics-slice.md`        |
+| 약점 플래그(지표→임계→weakness_flags)              | Week2      | **구현·검증**                                 | `week2-weakness-flags-slice.md`       |
+| 추세 SPA + 회원가입·업로드·피드백/citation         | Week2~3    | **구현·web test/build 검증**                  | `week2-frontend-trend-chart-slice.md` |
+| 관측성(Prom/Grafana/Loki + 큐·워커 지표)           | Week2      | 로컬·매니페스트 구현, **live 로그 수집 대기** | `week2-observability-slice.md`        |
+| 배포 백본(기존 GKE 전제 Terraform + k8s)           | Week1 공백 | render/validate 완료, **live apply 대기**     | `infra-terraform-gke-slice.md`        |
+| RAG 피드백(KB 임베딩 + 하이브리드 검색 + citation) | Week3      | **구현·Compose grounded smoke**               | `week3-rag-feedback-slice.md`         |
+| OAuth 2.1 구글(PKCE)                               | Week3      | 구현·fake provider E2E, **실 Google 대기**    | `week3-oauth-google-slice.md`         |
+| 세션 저널 + 자연어 Q&A(RAG/SQL 라우팅)             | Week4      | 미구현(컷 가능)                               | `week4-journal-nlqa-slice.md`         |
+| 운영 하드닝(rate limit·Lifecycle·백업·2차 고도화)  | Week4      | 선언 구현, **live restore/rollout 대기**      | `week4-hardening-ops-slice.md`        |
+| 포트폴리오(README·다이어그램·데모·서사)            | Week4      | 문서 완료, **공개 URL·미디어 대기**           | `week4-portfolio-slice.md`            |
 
 ## 2. 의존 순서 (DAG — 구현 권장 순서)
 
@@ -74,9 +74,9 @@ week2-frontend-trend-chart ──> week3-oauth-google (cross-site 쿠키/CORS �
 
 ### C-5. Python 워커 Dockerfile / 이미지
 
-- `worker-audio/Dockerfile`은 **미존재 → `infra-terraform-gke-slice.md`가 최초 생성**(librosa/numba·`libsndfile1` 포함).
-- `week2-observability-slice.md`는 그 Dockerfile/requirements에 `prometheus_client` + 메트릭 포트(8001) `EXPOSE`를 **추가만** 한다.
-- `worker-rag/Dockerfile`은 `week3-rag-feedback-slice.md`가 자체 생성(worker-audio 패턴 미러).
+- `worker-audio/Dockerfile`과 `worker-rag/Dockerfile`이 존재하며 각각 독립 이미지를 만든다.
+- worker-audio는 `prometheus_client` 메트릭 포트 8001을 노출한다.
+- worker-rag 이미지는 저장소 자체 demo KB를 포함하며, 운영에서는 OpenAI key와 Vertex Workload Identity가 필요하다.
 
 ## 4. 전역 스펙 드리프트 노트 (구현자 주의 — 실제 코드 ≠ PROJECT_SPEC)
 

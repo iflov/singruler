@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-rag
+  namespace: vocal-log
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: worker-rag
+  template:
+    metadata:
+      labels:
+        app: worker-rag
+    spec:
+      serviceAccountName: worker-rag
+      containers:
+        - name: worker-rag
+          image: asia-northeast3-docker.pkg.dev/PROJECT_ID/docker/singruler-worker-rag:CHANGE_ME
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: worker-rag-config
+          env:
+            - name: PG_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: app-secret
+                  key: PG_DSN
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-secret
+                  key: OPENAI_API_KEY
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: '1'
+              memory: 1Gi

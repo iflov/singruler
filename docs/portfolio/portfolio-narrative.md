@@ -1,41 +1,74 @@
 # SingRuler 포트폴리오 내러티브
 
-## 1. 아키텍처
+## 문제
 
-SingRuler는 GKE 기반 보컬 분석 서비스다. 정적 Next.js SPA가 NestJS API를 호출하고, Signed URL로 오디오를 GCS에 직접 업로드하며, 세션 지표와 피드백을 다시 읽어온다. API는 인증, 사용자 격리, 업로드/세션 API, 피드백 엔드포인트를 담당한다. Redis Streams가 Node API의 작업 제출과 Python 워커를 분리한다. `worker-audio`는 pYIN 지표와 약점 플래그를 추출하고, `worker-rag`는 그 플래그를 입력으로 KB를 검색해 citation이 붙은 근거 기반 피드백을 저장한다.
+코인노래방 녹음은 원곡 멜로디와 저작권 음원을 서비스가 보유하지 않는다. 그래서 절대 점수 대신 같은 사용자의 피치 안정성, 음역, 지속시간과 변화 추세를 본다. 피드백도 LLM의 일반론이 아니라 프로젝트가 소유한 발성 KB 근거가 있을 때만 제공해야 한다.
 
-출처: [docs/ARCHITECTURE.md](../ARCHITECTURE.md), [architecture-diagram.mmd](architecture-diagram.mmd).
+## 해법
 
-## 2. 문제
+핵심은 `업로드 → 지표 → 약점 → citation 피드백` 한 줄이다.
 
-코인노래방 녹음은 서비스가 원곡 멜로디나 저작권 있는 음원을 소유하지 않기 때문에 안전하게 평가하기 어렵다. 그래서 제품은 원곡 채점을 피하고, 대신 사용자 본인의 추세를 추적한다 — 피치 안정성, 음역, 지속, 유성음 비율, 그리고 세션별 약점 플래그. 공개 멀티유저 서비스이므로 사용자 데이터를 격리하고, API 서버를 통해 녹음이 새지 않게 하며, 개인 운영 예산 안에 머물러야 한다.
+- Signed URL로 브라우저가 오디오를 GCS에 직접 업로드한다.
+- NestJS API는 인증·소유권·세션 상태와 Redis Streams 작업 제출을 담당한다.
+- Python `worker-audio`는 pYIN 지표와 `weakness_flags`를 저장한다.
+- `worker-rag`는 vector + `pg_trgm` 후보를 RRF로 합치고, cosine `0.30` gate를 넘을 때만 생성한다.
+- 생성 citation은 검색된 chunk id와 교집합일 때만 저장한다. 근거가 약하거나 citation이 무효면 `no_evidence`다.
+- 웹은 회원가입, 업로드, polling, 전체 지표·약점, feedback/citation, 세션 추세를 한 흐름으로 보여준다.
 
-RAG는 두 번째 신뢰 문제를 더한다. 피드백은 발성 기법이나 저널 KB 근거에 기반할 때만 유용하다. 그래서 설계는 약한 검색을 생성을 건너뛰거나 `no_evidence`로 저장할 이유로 취급하고, 모델이 지어내게 두지 않는다.
+## 면접에서 설명할 핵심 결정
 
-## 3. 해법
+### Redis Streams를 Node↔Python 경계로 둔 이유
 
-핵심 서사는 하나의 파이프라인이다: 업로드 → 지표 → 약점 → citation 피드백.
+한 종류의 비동기 작업군에 RabbitMQ를 추가하는 대신 이미 운영하는 Redis에 consumer group을 사용했다. 장점은 인프라 수가 적고 stream을 직접 관찰하기 쉽다는 점이다. 대가는 pending reclaim, 멱등성, retry와 DLQ를 애플리케이션이 책임져야 한다는 점이다. 두 worker 모두 신규 group이 기존 backlog를 읽고 실패 작업을 DLQ로 보내도록 테스트했다.
 
-업로드는 GCS Signed URL을 써서 API가 큰 오디오 파일을 프록시하지 않는다. 업로드 확인 후 API는 세션을 저장하고 Redis Streams의 `analysis:jobs`를 적재한다. 이렇게 Node API와 Python 오디오 워커를 느슨하게 결합하면서도 검사 가능한 큐 경계를 유지한다.
+### Signed URL을 선택한 이유
 
-`worker-audio`는 오브젝트를 내려받아 피치 추출기 포트 뒤에서 pYIN 기반 지표를 추출한다. `session_metrics`와 `weakness_flags`를 Postgres에 저장한다. 약점 플래그는 "녹음에서 무슨 일이 있었나"에서 "다음에 무엇을 연습해야 하나"로 이어지는 다리다.
+API가 음원 바이트를 프록시하지 않아 메모리·대역폭과 timeout을 줄인다. 대신 사용자 소유 object key, 짧은 만료, content type, bucket CORS를 계약으로 잠가야 한다. API E2E는 Signed PUT과 confirm 후 queue 적재까지 검증한다.
 
-`worker-rag`는 피드백 잡을 읽어 약점 플래그로 쿼리를 만들고, OpenAI `text-embedding-3-large`로 임베딩한 뒤 pgvector 유사도와 `pg_trgm` 어휘 검색을 결합한다. Vertex AI의 Gemini가 엄격한 JSON 피드백을 생성하고, 워커는 검색된 chunk id와 교집합인 citation만 저장한다. 근거가 비었거나 citation이 무효면 `no_evidence`가 된다.
+### self-host Postgres + pgvector를 선택한 이유
 
-## 4. 트레이드오프
+세션·지표·KB·citation 감사 데이터를 한 트랜잭션 DB에 두고 `pg_trgm`과 vector 검색을 함께 설명할 수 있다. Elasticsearch나 별도 vector DB를 운영하지 않는 대신 PVC, backup/restore와 stateful upgrade 부담이 생긴다. 실제 gzip SQL을 임시 DB로 복원해 12개 public table과 핵심 row count를 확인했다. 실제 트래픽과 운영시간이 커지면 Cloud SQL이 교체 후보이다.
 
-**비용 방어.** 실제 쿠버네티스 운영 경험을 위해 GKE Standard를 골랐지만, 클러스터는 가볍게 유지한다: 프론트엔드 파일은 FE 파드 대신 GCS로, Postgres/Redis는 학습과 예산 통제를 위해 self-host, 폭증하는 워커 작업은 Spot 노드로 옮길 수 있다. ADR-001, ADR-005, ADR-008, ADR-011이 이 축을 담는다.
+### pYIN과 교체 trigger
 
-**운영 신호.** 이 프로젝트는 백엔드 포트폴리오에서 드러나는 운영 표면을 의도적으로 떠안는다: GKE 노드풀, Terraform, 쿠버네티스 매니페스트, Redis Streams, self-host 관측성, 인증 내부. Firebase, Autopilot, 매니지드 로깅은 부담을 줄이겠지만 프로젝트가 증명하려는 운영 이야기의 일부도 함께 없앤다. ADR-001, ADR-007, ADR-009, ADR-010이 이 축을 담는다.
+pYIN은 CPU에서 동작하고 합성 사인파·글리산도로 정확도와 회귀를 고정하기 쉽다. 반주·노이즈·다성 환경에서 재현성이 기준 아래로 떨어지면 CREPE 계열을 비교한다. 모델을 먼저 추가하지 않고 현재 입력에서 측정된 실패를 교체 근거로 삼는다.
 
-**교체 전에 측정.** pYIN, OpenAI 임베딩, self-host Postgres는 영원한 선택이 아니다. 명시적 교체 트리거와 함께 포트나 마이그레이션 경로 뒤에 둔다: 피치 추출 일관성이 무너지면 CREPE, 검색 recall이 나쁘면 BGE-M3/Solar, self-host stateful 운영이 너무 비싸지면 Cloud SQL. ADR-004, ADR-005, ADR-008이 이 축을 담는다.
+### RAG가 답을 거절하는 이유
 
-**적정 규모의 생략.** RabbitMQ, Elasticsearch, SSR, 트레이싱은 의식적으로 뺐다. Redis Streams가 Node·Python을 아우르는 한 잡 패밀리를 커버하고, pgvector와 `pg_trgm`가 KB 규모를 커버하며, 정적 export가 프론트엔드 클러스터 메모리를 없애고, 트레이싱은 MVP가 분산 복잡도를 정당화할 만큼 커질 때까지 미룬다. ADR-003, ADR-008, ADR-009, ADR-011이 이 축을 담는다.
+포트폴리오 데모의 답변률보다 근거 정합을 우선한다. similarity gate 아래에서는 생성 비용을 쓰지 않고, 모델이 검색 밖 id를 인용하면 grounded 결과로 저장하지 않는다. KB가 작은 초기에는 `no_evidence`가 늘지만, 실패가 사용자에게 보이고 평가 가능하다.
 
-## 5. 결과
+현재 공개 E2E는 이 검색·gate·citation 흐름을 deterministic fake provider로 검증했다. DB의 모델 필드가 `gemini-2.5-flash`여도 실제 Gemini 호출로 설명하지 않는다. OpenAI/Vertex live provider는 key 안전 주입 승인 후 품질·지연·비용을 별도로 측정한다.
 
-현재 체크아웃에서 검증됨: 인증/업로드/세션 API, pYIN 오디오 지표, 약점 플래그, RAG 피드백 백엔드 계약, worker-rag fake-provider 경로, API/worker-audio/backup/observability용 Terraform과 k8s 매니페스트, ArgoCD 앱 스텁, 로그인·세션·추세용 정적 웹 프리뷰.
+### GKE Standard와 정적 웹의 트레이드오프
 
-최종 공개 포트폴리오 데모 전 아직 남은 것: 실제 공개 GKE URL, worker-rag 배포 매니페스트, 정제된 `docs/portfolio/assets/demo.gif`, 스크린샷, 그리고 업로드와 근거 피드백 카드를 한 브라우저 흐름에서 보여주는 웹 데모 화면. 이것들이 캡처되기 전까지 루트 README는 데모 미디어를 가짜·낡은 자산으로 제시하지 않고 문서화된 후속 작업으로 남긴다.
+GKE Standard와 self-host stateful 서비스는 개인 MVP에는 운영 부담이 크다. 선택 이유는 Node API, 두 Python worker, Redis Streams, Postgres, 관측성의 실제 배포 경계를 학습·설명하기 위해서다. 실제 `asia-northeast3-a` GKE에 이 서비스들을 배포했고, Next.js는 정적 export + GCS + global HTTPS load balancer로 두어 프론트 Pod와 SSR 운영을 제거했다. 클러스터·ArgoCD·모델 기능을 더 늘리는 대신 핵심 수직 흐름을 먼저 완성했다.
 
-인터뷰 스토리는 검증된 것에 한정해야 한다: "녹음 업로드, pYIN 지표, 약점 플래그, citation 기반 RAG 피드백을 위한 백엔드와 워커 파이프라인을 만들었다. 현재 웹 앱은 로그인·세션·추세 뷰를 보여주며, 최종 업로드/피드백 데모 캡처는 배포 UI 완성 후 예정이다."
+## 검증된 결과
+
+- NestJS unit 231개와 API E2E 13개.
+- pYIN/약점 worker-audio 37개.
+- worker-rag 29개, demo KB 4개 reindex, 실제 Compose queue→worker→Postgres grounded citation smoke.
+- web 19개와 lint/typecheck/static build.
+- Compose config, Kubernetes render, Terraform fmt/validate.
+- RAG offline orchestration 1,000회 p50 `0.114ms`, p95 `0.126ms`; 외부 provider와 DB/network는 제외.
+- 공개 web/API HTTPS 200과 두 Google-managed certificate `Active`.
+- API, Postgres, Redis 2개, worker 2개, Prometheus/Grafana/Loki/kube-state-metrics Running; migration Completed; Pending/Failed pod 0.
+- 공개 13초 수직 E2E: register 201 → login 200 → GCS PUT 200 → confirm 200 → analyzed → feedback 202 → `range-expansion.md` grounded citation.
+- 두 Redis Streams consumer group pending 0 / lag 0.
+- Terraform `11 add / 0 change / 0 destroy` 적용, GKE/Artifact Registry/GSA/Workload Identity/GCS/load balancer 실제 생성.
+- backup CronJob이 9,489-byte gzip SQL을 생성하고 임시 DB restore drill에서 public tables 12개와 users 4, sessions 4, feedback 2, kb_documents 4를 확인한 뒤 임시 DB 삭제.
+
+수치와 한계는 [RAG 평가 기록](../verification/rag-evaluation-latency-cost.md)에 있다.
+
+## 남은 위험과 정직한 설명
+
+- 공개 웹은 `https://singruler.8-233-110-30.sslip.io`, API는 `https://api.34-128-139-202.sslip.io`에서 검증했다.
+- 실제 OpenAI/Vertex 품질·token usage·provider p50/p95는 측정하지 않았다. 공개 E2E는 deterministic fake provider였고 실제 모델 비용은 `$0`이다.
+- Google OAuth callback은 공개 환경에서 아직 검증하지 않았다.
+- Loki pod는 실행 중이지만 GKE stdout collection path가 미검증이다.
+- worker-rag 전용 Prometheus duration/failure counter가 남았다.
+- 최종 60~90초 영상/GIF 캡처가 남았다.
+
+백업 권한은 첫 실행에서 `objectCreator`만으로 `gsutil`의 대상 list가 403을 반환해 실패했다. 현재 CronJob workflow에는 backup GSA의 `objectCreator + objectViewer` 조합이 필요하다는 운영 교훈을 얻었고, 권한 보완 후 생성과 복원을 모두 검증했다.
+
+면접에서 사용할 정확한 문장은 “공개 GKE 환경에서 회원가입부터 GCS 업로드, Python 분석 worker, Redis Streams, Postgres, grounded citation까지 수직 흐름을 검증했다. 현재 RAG는 deterministic fake provider이고 OpenAI/Vertex live 품질·지연·비용은 아직 측정하지 않았다”이다.

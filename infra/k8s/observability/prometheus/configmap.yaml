@@ -17,12 +17,12 @@ data:
         metrics_path: /v1/system/metrics
         static_configs:
           - targets:
-              - api.default.svc.cluster.local:3000
+              - api.vocal-log.svc.cluster.local:3000
 
       - job_name: worker-audio
         static_configs:
           - targets:
-              - worker-audio.default.svc.cluster.local:8001
+              - worker-audio.vocal-log.svc.cluster.local:8001
 
       - job_name: kube-state-metrics
         static_configs:

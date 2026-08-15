@@ -1,0 +1,111 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { FeedbackResponse, SessionResponse } from '../../lib/types';
+import { SessionsClient } from './SessionsClient';
+
+const mocks = vi.hoisted(() => ({
+  apiFetch: vi.fn(),
+  enqueueFeedback: vi.fn(),
+  getFeedback: vi.fn(),
+  uploadAudioFile: vi.fn(),
+}));
+
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams('id=session-1'),
+}));
+
+vi.mock('../../lib/auth', () => ({
+  useAuth: () => ({
+    status: 'authenticated',
+    user: { createdAt: '2026-01-01T00:00:00.000Z', email: 'user@example.com', id: 'user-1' },
+  }),
+}));
+
+vi.mock('../../lib/api', () => ({ apiFetch: mocks.apiFetch }));
+
+vi.mock('../../lib/sessions', () => ({
+  enqueueFeedback: mocks.enqueueFeedback,
+  getFeedback: mocks.getFeedback,
+  shouldPollSessions: () => false,
+  uploadAudioFile: mocks.uploadAudioFile,
+}));
+
+const analyzedSession: SessionResponse = {
+  contentType: 'audio/wav',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  id: 'session-1',
+  metric: {
+    analyzerVersion: 'pyin-1',
+    createdAt: '2026-01-01T00:01:00.000Z',
+    durationS: 30,
+    dynamicRangeSt: 3.2,
+    f0MaxHz: 440,
+    f0MinHz: 220,
+    id: 'metric-1',
+    longestSustainS: 4.5,
+    pitchStabilityCents: 12,
+    voicedFrameCount: 240,
+    voicedRatio: 0.8,
+  },
+  objectKey: 'users/user-1/sessions/session-1/recording.wav',
+  originalFilename: 'demo.wav',
+  status: 'analyzed',
+  updatedAt: '2026-01-01T00:01:00.000Z',
+  weaknessFlags: [
+    {
+      createdAt: '2026-01-01T00:01:00.000Z',
+      evidence: { observed: 3.2, threshold: 4 },
+      id: 'flag-1',
+      severity: 'warning',
+      tag: 'narrow_range',
+    },
+  ],
+};
+
+const feedback: FeedbackResponse = {
+  body: '호흡 압력을 먼저 안정화하세요.',
+  citations: [
+    {
+      chunkId: 'chunk-1',
+      docTitle: 'Breath',
+      snippet: '조용한 어택으로 시작하세요.',
+      sourcePath: 'breath.md',
+    },
+  ],
+  createdAt: '2026-01-01T00:02:00.000Z',
+  flagsHash: 'hash',
+  id: 'feedback-1',
+  model: 'gemini-2.5-flash',
+  sessionId: 'session-1',
+  status: 'grounded',
+};
+
+describe('SessionsClient', () => {
+  beforeEach(() => {
+    mocks.apiFetch.mockReset().mockResolvedValue([analyzedSession]);
+    mocks.getFeedback.mockReset().mockResolvedValue(feedback);
+    mocks.enqueueFeedback.mockReset().mockResolvedValue({ entryId: 'entry-1', status: 'queued' });
+    mocks.uploadAudioFile.mockReset();
+  });
+
+  it('renders full metrics, weakness evidence, feedback, and citations', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SessionsClient />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible());
+    expect(screen.getAllByText('demo.wav')).toHaveLength(2);
+    expect(screen.getByText('최저 F0')).toBeVisible();
+    expect(screen.getByText(/220/)).toBeVisible();
+    expect(screen.getByText('narrow_range')).toBeVisible();
+    expect(screen.getByText(/observed: 3.2/)).toBeVisible();
+    expect(screen.getByText('Breath')).toBeVisible();
+    expect(screen.getByText('breath.md')).toBeVisible();
+    expect(screen.getByText('조용한 어택으로 시작하세요.')).toBeVisible();
+  });
+});

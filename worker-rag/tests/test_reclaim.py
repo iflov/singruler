@@ -5,7 +5,7 @@ from typing import Mapping
 
 import pytest
 
-from worker_rag.__main__ import process_pending
+from worker_rag.__main__ import ensure_consumer_group, process_pending
 from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -85,6 +85,23 @@ class FakeRedis:
     def xack(self, stream: str, group: str, message_id: str) -> int:
         self.acked.append((stream, group, message_id))
         return 1
+
+
+class FakeGroupRedis:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, bool]] = []
+
+    def xgroup_create(self, stream: str, group: str, *, id: str, mkstream: bool) -> bool:
+        self.calls.append((stream, group, id, mkstream))
+        return True
+
+
+def test_new_consumer_group_reads_jobs_queued_before_worker_start() -> None:
+    redis = FakeGroupRedis()
+
+    ensure_consumer_group(redis, make_config())
+
+    assert redis.calls == [("feedback:jobs", "rag-workers", "0-0", True)]
 
 
 def test_process_pending_reprocesses_reclaimed_messages(monkeypatch: pytest.MonkeyPatch) -> None:

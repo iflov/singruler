@@ -8,6 +8,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_started
       redis-session:
@@ -70,6 +72,24 @@ services:
     ports:
       - '${APP_HOST_PORT:-3000}:3000'
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: 'no'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ['yarn', 'migration:run']
+    environment:
+      DB_TYPE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${DB_USERNAME:-app}
+      DB_PASSWORD: ${DB_PASSWORD:-app}
+      DB_DATABASE: ${DB_DATABASE:-app}
+      DB_LOGGING: ${DB_LOGGING:-false}
+
   postgres:
     image: pgvector/pgvector:pg16
     container_name: postgres
@@ -124,6 +144,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_started
       fake-gcs-server:
@@ -144,6 +166,43 @@ services:
       WORKER_METRICS_PORT: 8001
     ports:
       - '${WORKER_METRICS_HOST_PORT:-8001}:8001'
+
+  worker-rag:
+    build:
+      context: .
+      dockerfile: worker-rag/Dockerfile
+    container_name: worker-rag
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PG_DSN: postgresql://${DB_USERNAME:-app}:${DB_PASSWORD:-app}@postgres:5432/${DB_DATABASE:-app}
+      FEEDBACK_STREAM: ${FEEDBACK_STREAM:-feedback:jobs}
+      FEEDBACK_GROUP: ${FEEDBACK_GROUP:-rag-workers}
+      FEEDBACK_MAX_RETRIES: ${FEEDBACK_MAX_RETRIES:-3}
+      FEEDBACK_DLQ_STREAM: ${FEEDBACK_DLQ_STREAM:-feedback:dlq}
+      XAUTOCLAIM_MIN_IDLE_MS: ${XAUTOCLAIM_MIN_IDLE_MS:-300000}
+      XAUTOCLAIM_COUNT: ${XAUTOCLAIM_COUNT:-10}
+      KB_DIR: /app/kb
+      WORKER_RAG_FAKE_PROVIDERS: ${WORKER_RAG_FAKE_PROVIDERS:-true}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VERTEX_PROJECT: ${VERTEX_PROJECT:-}
+      VERTEX_LOCATION: ${VERTEX_LOCATION:-us-central1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-large}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-3072}
+      GENERATION_MODEL: ${GENERATION_MODEL:-gemini-2.5-flash}
+      SIMILARITY_THRESHOLD: ${SIMILARITY_THRESHOLD:-0.30}
+      RETRIEVE_K: ${RETRIEVE_K:-6}
+      TOP_K: ${TOP_K:-4}
+      RRF_K: ${RRF_K:-60}
+    volumes:
+      - ./kb:/app/kb:ro
 
   loki:
     image: grafana/loki:3.4.6

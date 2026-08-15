@@ -3,6 +3,13 @@ resource "google_storage_bucket" "audio" {
   location                    = var.region
   uniform_bucket_level_access = true
 
+  cors {
+    origin          = ["https://${var.web_domain}"]
+    method          = ["GET", "HEAD", "PUT"]
+    response_header = ["Content-Type", "ETag"]
+    max_age_seconds = 3600
+  }
+
   lifecycle_rule {
     condition {
       age = 7
@@ -27,6 +34,27 @@ resource "google_storage_bucket" "audio" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+resource "google_storage_bucket" "web" {
+  name                        = var.web_bucket_name
+  location                    = var.region
+  uniform_bucket_level_access = true
+
+  website {
+    main_page_suffix = "index.html"
+    not_found_page   = "404.html"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_storage_bucket_iam_member" "web_public_read" {
+  bucket = google_storage_bucket.web.name
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
 }
 
 resource "google_storage_bucket" "backup" {

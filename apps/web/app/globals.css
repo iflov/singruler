@@ -23,6 +23,11 @@ select {
   font: inherit;
 }
 
+button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .shell {
   margin: 0 auto;
   max-width: 1120px;
@@ -58,10 +63,44 @@ select {
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
 }
 
+.stack {
+  display: grid;
+  gap: 16px;
+}
+
+.compactStack {
+  gap: 12px;
+}
+
+.sessionGrid {
+  grid-template-columns: minmax(260px, 0.8fr) minmax(360px, 1.4fr);
+}
+
 .form {
   display: grid;
   gap: 12px;
   max-width: 420px;
+}
+
+.tabList,
+.uploadForm,
+.sectionHeader {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.uploadForm .input {
+  flex: 1 1 280px;
+}
+
+.sectionHeader {
+  justify-content: space-between;
+}
+
+.sectionHeader h3 {
+  margin: 0;
 }
 
 .input,
@@ -117,4 +156,103 @@ select {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.sessionList a {
+  align-items: center;
+  border-bottom: 1px solid #e5e7eb;
+  display: grid;
+  gap: 4px;
+  grid-template-columns: 1fr auto;
+  padding: 10px 0;
+}
+
+.sessionList small {
+  color: #64748b;
+  grid-column: 1 / -1;
+}
+
+.statusBadge {
+  background: #e2e8f0;
+  border-radius: 999px;
+  color: #334155;
+  display: inline-block;
+  font-size: 0.78rem;
+  padding: 3px 8px;
+}
+
+.status-analyzed {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.status-failed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.status-pending,
+.status-processing,
+.status-uploaded {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.metricGrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  margin: 0;
+}
+
+.metricGrid div,
+.flagCard,
+.feedbackCard,
+.citationList li {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.metricGrid dt {
+  color: #64748b;
+  font-size: 0.82rem;
+}
+
+.metricGrid dd {
+  font-weight: 700;
+  margin: 6px 0 0;
+}
+
+.flagList,
+.citationList {
+  display: grid;
+  gap: 10px;
+}
+
+.flagCard p,
+.feedbackCard p,
+.citationList p {
+  line-height: 1.55;
+}
+
+.flagCard .statusBadge {
+  margin-left: 8px;
+}
+
+.citationList {
+  padding-left: 22px;
+}
+
+.citationList code {
+  color: #475569;
+  display: block;
+  margin-top: 4px;
+}
+
+@media (max-width: 760px) {
+  .sessionGrid {
+    grid-template-columns: 1fr;
+  }
 }

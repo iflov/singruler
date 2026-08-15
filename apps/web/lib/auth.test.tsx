@@ -37,6 +37,19 @@ function ExpiringProbe() {
   );
 }
 
+function RegisterProbe() {
+  const { register, status, user } = useAuth();
+  return (
+    <div>
+      <span data-testid="status">{status}</span>
+      <span data-testid="email">{user?.email ?? 'none'}</span>
+      <button onClick={() => void register('new@example.com', 'password-1234')} type="button">
+        register
+      </button>
+    </div>
+  );
+}
+
 function renderWithQueryClient(children: ReactNode) {
   const queryClient = new QueryClient();
 
@@ -121,7 +134,9 @@ describe('AuthProvider bootstrap', () => {
         }),
       )
       .mockResolvedValueOnce(jsonResponse({ code: 401, data: null, message: 'expired' }, 401))
-      .mockResolvedValueOnce(jsonResponse({ code: 401, data: null, message: 'refresh failed' }, 401));
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 401, data: null, message: 'refresh failed' }, 401),
+      );
     vi.stubGlobal('fetch', fetchMock);
 
     const { queryClient } = renderWithQueryClient(
@@ -139,5 +154,40 @@ describe('AuthProvider bootstrap', () => {
     expect(screen.getByTestId('email')).toHaveTextContent('none');
     expect(getAccessToken()).toBeNull();
     expect(queryClient.getQueryData(['sessions', 'user-1'])).toBeUndefined();
+  });
+
+  it('registers and then logs the new user in', async () => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+    const user = {
+      createdAt: '2026-01-01T00:00:00.000Z',
+      email: 'new@example.com',
+      id: 'user-new',
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 401, data: null, message: 'missing' }, 401))
+      .mockResolvedValueOnce(jsonResponse({ code: 201, data: { user }, message: 'ok' }, 201))
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 200, data: { accessToken: 'new-access', user }, message: 'ok' }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithQueryClient(
+      <AuthProvider>
+        <RegisterProbe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('unauthenticated'));
+    screen.getByRole('button', { name: 'register' }).click();
+
+    await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('authenticated'));
+    expect(screen.getByTestId('email')).toHaveTextContent('new@example.com');
+    expect(getAccessToken()).toBe('new-access');
+    expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
+      'https://api.example.com/v1/auth/refresh',
+      'https://api.example.com/v1/auth/register',
+      'https://api.example.com/v1/auth/login',
+    ]);
   });
 });

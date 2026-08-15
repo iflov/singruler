@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: yarn.lock
+      - run: corepack enable
+      - run: corepack yarn install --frozen-lockfile
+      - run: corepack yarn lint
+      - run: corepack yarn typecheck
+      - run: corepack yarn test
+      - run: corepack yarn build
+      - run: corepack yarn check:observability
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      NEXT_PUBLIC_API_BASE_URL: https://api.example.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: apps/web/yarn.lock
+      - run: corepack enable
+      - run: corepack yarn install --frozen-lockfile
+      - run: corepack yarn test
+      - run: corepack yarn typecheck
+      - run: corepack yarn build
+
+  workers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            worker-audio/requirements.txt
+            worker-rag/requirements.txt
+      - run: python -m pip install -r worker-audio/requirements.txt -r worker-rag/requirements.txt
+      - run: python -m pytest worker-audio/tests -q
+        env:
+          PYTHONPATH: worker-audio
+      - run: python -m pytest worker-rag/tests -q
+        env:
+          PYTHONPATH: worker-rag
+
+  images:
+    needs:
+      - api
+      - web
+      - workers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t singruler-api:ci .
+      - run: docker build -t singruler-worker-audio:ci worker-audio
+      - run: docker build -f worker-rag/Dockerfile -t singruler-worker-rag:ci .

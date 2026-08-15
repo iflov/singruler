@@ -1,0 +1,8 @@
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: api-managed-certificate
+  namespace: vocal-log
+spec:
+  domains:
+    - api.singruler.example.com

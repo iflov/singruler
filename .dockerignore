@@ -1,7 +1,15 @@
 node_modules
+**/node_modules
 dist
 coverage
 .git
 .omx
 .omc
 .claude
+.venv*
+**/__pycache__
+**/.pytest_cache
+**/.next
+**/out
+**/.terraform
+*.pyc
