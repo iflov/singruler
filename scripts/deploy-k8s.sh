@@ -80,16 +80,35 @@ apply_kustomization() {
   kubectl kustomize "$1" | apply_rendered "$1"
 }
 
-check_stream_lengths() {
+parse_queue_config() {
   config="$1"
   case "$config" in
-    *'|'*'|'*'|'*) ;;
+    *"$config_end") config="${config%"$config_end"}" ;;
     *)
-      echo "could not read queue stream configuration" >&2
-      exit 1
+      echo "could not read queue stream configuration: missing end marker" >&2
+      return 1
       ;;
   esac
 
+  # Reject ambiguous serialization before splitting fields. The literal end
+  # marker keeps even a newline at the end of the last value visible here.
+  case "$config" in
+    *'
+'* | *"$(printf '\r')"* | *'|'*'|'*'|'*'|'*)
+      echo "could not read queue stream configuration: expected one line and exactly three delimiters" >&2
+      return 1
+      ;;
+    *'|'*'|'*'|'*) ;;
+    *)
+      echo "could not read queue stream configuration: expected exactly three delimiters" >&2
+      return 1
+      ;;
+  esac
+  printf '%s' "$config"
+}
+
+check_stream_lengths() {
+  config="$1"
   IFS='|' read -r analysis_stream feedback_stream redis_db key_prefix <<EOF
 $config
 EOF
@@ -124,16 +143,24 @@ EOF
 check_queue_before_rollout() {
   # Check old and incoming producer configuration before replacing app-config.
   # The default names are also used on first deployment without a ConfigMap.
-  config_path='{.data.ANALYSIS_STREAM}{"|"}{.data.FEEDBACK_STREAM}{"|"}{.data.REDIS_DB}{"|"}{.data.REDIS_KEY_PREFIX}'
-  if ! live_config="$(kubectl get configmap app-config -n "$NAMESPACE" --ignore-not-found -o "jsonpath=$config_path")"; then
+  config_end='__SRT_QUEUE_CONFIG_END__'
+  config_path='{.data.ANALYSIS_STREAM}{"|"}{.data.FEEDBACK_STREAM}{"|"}{.data.REDIS_DB}{"|"}{.data.REDIS_KEY_PREFIX}{"'"$config_end"'"}'
+  if ! live_response="$(kubectl get configmap app-config -n "$NAMESPACE" --ignore-not-found -o "jsonpath=$config_path")"; then
     echo "could not read current app-config queue settings" >&2
     exit 1
   fi
-  live_config="${live_config:-analysis:jobs|feedback:jobs|0|}"
-  if ! desired_config="$(kubectl create --dry-run=client --validate=false -f "$K8S_ROOT/api/configmap.yaml" -o "jsonpath=$config_path")"; then
+  if ! desired_response="$(kubectl create --dry-run=client --validate=false -f "$K8S_ROOT/api/configmap.yaml" -o "jsonpath=$config_path")"; then
     echo "could not read incoming app-config queue settings" >&2
     exit 1
   fi
+
+  # An absent live ConfigMap is the only intentionally empty response.
+  if [ -z "$live_response" ]; then
+    live_config='analysis:jobs|feedback:jobs|0|'
+  else
+    live_config="$(parse_queue_config "$live_response")" || exit 1
+  fi
+  desired_config="$(parse_queue_config "$desired_response")" || exit 1
 
   queue_above_limit=false
   check_stream_lengths "$live_config"
@@ -200,9 +227,9 @@ apply_kustomization "$K8S_ROOT/worker-audio"
 apply_kustomization "$K8S_ROOT/worker-rag"
 apply_kustomization "$K8S_ROOT/backup"
 apply_kustomization "$K8S_ROOT/observability"
-refresh_prometheus_config
 
 kubectl rollout status deployment/worker-audio -n "$NAMESPACE" --timeout=300s
 kubectl rollout status deployment/worker-rag -n "$NAMESPACE" --timeout=180s
+refresh_prometheus_config
 kubectl get ingress api -n "$NAMESPACE"
 kubectl get managedcertificate api-managed-certificate -n "$NAMESPACE"

@@ -69,7 +69,11 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 2. `scripts/deploy-k8s.sh`는 redis-queue rollout 확인 후, API 또는 워커를 적용하기 전에
    redis-queue Pod의 redis-cli로 현재 및 배포할 app-config의 잡 스트림 XLEN을 조회한다
    (기본 `analysis:jobs`, `feedback:jobs`, 설정된 Redis DB와 key prefix 포함).
-   조회 실패나 숫자가 아닌 응답이면 중단한다. 한 스트림이라도 5,000건 이상이면
+   각 app-config의 네 값은 한 번의 JSONPath 조회로 가져온다. 끝 표식으로
+   셸의 줄바꿈 제거를 막고, 표식을 떼어 낸 뒤 한 줄과 정확히 세 개의 구분자를 검증한다.
+   이 배포 경로에서는 stream 이름 또는 key prefix에 `|`이나 줄바꿈이 들어간 설정을
+   지원하지 않는다. 현재·배포할 설정 중 하나라도 형식이 맞지 않으면 중단한다.
+   조회 실패나 숫자가 아닌 XLEN 응답이면 중단한다. 한 스트림이라도 5,000건 이상이면
    중단하며 최초 배포에서 스트림이 없으면 XLEN 0으로 통과한다.
    5,000은 측정으로 정한 안전치가 아니라 옛 한도 10,000의 절반이다.
    검사와 API rollout 사이에도 적재가 계속될 수 있으므로 유실 방지를 보장하지 않는다.
@@ -94,11 +98,11 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 4. API rollout 완료 후 두 워커를 적용하고 rollout 완료를 확인한다. 옛 워커와 새
    워커가 함께 있는 동안 옛 워커의 ACK 완료 본문은 남을 수 있고 새 워커는 완료한
    항목을 ACK 및 삭제한다. 처리 중 종료한 항목은 재수령된다.
-5. 아래 절차로 옛 항목 중 완료 근거가 있는 ID만 정리한다. 경보는
+5. 아래 절차로 옛 항목 중 완료 근거가 있는 ID와 승인된 reindex 예외를 정리한다. 경보는
    `app_streams_queue_length > 0`이 30분 지속되면 `StreamsQueueBacklog` warning을 발생시킨다.
    확인하지 못해 남겨 놓은 항목도 길이에 포함되어 경보가 지속될 수 있다.
-6. 배포 스크립트는 Prometheus ConfigMap manifest의 SHA-256을 Deployment의 pod template
-   annotation에 patch하고 rollout을 기다린다. 동일한 manifest는 동일한 checksum을 갖고,
+6. 두 워커의 rollout 확인을 마친 뒤 배포 스크립트는 Prometheus ConfigMap manifest의
+   SHA-256을 Deployment의 pod template annotation에 patch하고 rollout을 기다린다. 동일한 manifest는 동일한 checksum을 갖고,
    내용이 바뀌면 Pod가 교체되어 새 규칙을 읽는다. Prometheus 데이터는 emptyDir라
    Pod 교체 시 기존 지표가 사라진다. 배포 후 별도 로컬 포트로 연결하여
    `/api/v1/rules` 응답의 `data.groups[].rules[].name`에 `StreamsQueueBacklog`가 있는지 확인한다.
@@ -114,10 +118,27 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 7. 새 워커 문제가 발생하면 길이 제한 없는 API를 유지하면서 워커만 옛 이미지로
    되돌린다. `DEPLOY_TAG`는 새 API 태그로 두고 `WORKER_AUDIO_IMAGE`와
    `WORKER_RAG_IMAGE`만 필요에 따라 알맞은 옛 이미지 전체 경로로 지정한다.
-   API 0개 절차는 위와 동일하다. 새 API + 옛 워커는 길이 제한도 본문 삭제도 없어
-   스트림이 계속 커지는 임시 상태다. 새 워커 복귀 후 정리 절차를 다시 실행한다.
+   떠 있는 API와 배포할 API가 모두 길이 제한 제거 이후 버전이면 MAXLEN에 의한
+   큐 유실 위험은 없다. XLEN 검사는 버전 여부를 알지 못하므로 여전히 적체를
+   차단할 수 있다. 이 상황에서 워커만 교체할 때는 새 API를 유지하고 별도 승인 후
+   필요한 워커 Deployment의 실제 컨테이너 이미지만 설정한다.
+
+   ```bash
+   kubectl -n vocal-log set image deployment/worker-audio worker-audio="$WORKER_AUDIO_IMAGE"
+   kubectl -n vocal-log rollout status deployment/worker-audio --timeout=300s
+   kubectl -n vocal-log set image deployment/worker-rag worker-rag="$WORKER_RAG_IMAGE"
+   kubectl -n vocal-log rollout status deployment/worker-rag --timeout=180s
+   ```
+
+   새 API + 옛 워커는 길이 제한도 본문 삭제도 없어 스트림이 계속 커지는 임시
+   상태다. 새 워커 복귀 후 정리 절차를 다시 실행한다.
    옛 API 복귀는 모든 미처리·pending 잡을 소진하고 길이가 다시 한도에 닿지 않는
-   조건을 확인한 뒤에만 가능하다. 이미 지운 항목은 되돌릴 수 없다.
+   조건을 확인한 뒤에만 가능하다. 되돌릴 때도 길이 제한 제거 이후 checkout의
+   `scripts/deploy-k8s.sh`를 사용한다. 옛 checkout의 스크립트와
+   `kubectl rollout undo deployment/api`에는 XLEN 검사가 없다.
+   현재 및 앞으로 배포하거나 되돌릴 모든 API 이미지에서 MAXLEN이 제거되었고 옛
+   producer가 다시 실행되는 경로가 없을 때, XLEN 검사의 제거를 별도로 결정할 수 있다.
+   이미 지운 항목은 되돌릴 수 없다.
 
 ### 경보 한계
 
@@ -136,6 +157,7 @@ XPENDING에 없는 항목이다. **이 조건만으로 완료를 증명할 수 �
 후보에 들어간다. `XGROUP DELCONSUMER`는 consumer의 pending을 제거하여 미완료 항목을
 후보로 만들 수 있다. group 재생성, ID 변경, 최초 `$` 생성, DELCONSUMER 이력이
 있거나 이력을 알 수 없으면 자동 삭제를 금지하고 완료 근거 확인 없이 apply하지 않는다.
+아래의 운영자 승인 reindex 예외만 적용할 수 있다.
 정리 중에는 group을 삭제·재생성하거나 ID를 변경하거나 DELCONSUMER하지 않는다.
 
 1. **후보 내보내기 (dry-run)** — Redis를 변경하지 않고 후보의 ID와 본문을 파일로 출력한다.
@@ -150,8 +172,11 @@ XPENDING에 없는 항목이다. **이 조건만으로 완료를 증명할 수 �
      완료 증명을 할 수 없다. 삭제를 판단하려면 적재·처리 이력을 대조하고, 시각 이후
      적절한 결과가 존재하며 같은 sessionId의 다른 항목이 잡 스트림과 DLQ에 없고
      해당 결과가 후보의 요청 의도(예: force 재생성)와 부합하는지도 확인한다.
-     이것은 운영자의 판단이며 완료 증명이 아니다. 근거가 애매하면 남긴다.
-   - reindex와 outboxId가 없는 분석처럼 완료 근거가 없거나 애매한 항목은 남긴다.
+     이것은 운영자의 판단이며 완료 증명이 아니다. 근거가 애매하면 남기고 그 건수를
+     기록한다. 남은 항목이 길이에 포함되므로 경보가 계속 켜질 수 있다.
+   - outboxId가 없는 분석처럼 완료 근거가 없거나 애매한 항목은 남긴다.
+   - 옛 reindex 항목은 KB 전체를 다시 맞추는 작업이라 운영자가 삭제를 승인할 수 있고,
+     필요하면 reindex를 새로 한 번 실행한다. 이는 애매하면 남긴다는 원칙의 유일한 예외다.
 3. **승인 ID만 삭제 (apply)** — 스크립트는 운영자가 넘긴 ID만 고려한다. 빈 목록이면
    삭제 0이다. 각 호출에서 group 조건, 완전한 stream ID 형식, last-delivered-id 이하 및
    pending 부재를 재확인한다. 조건을 어기는 ID가 하나라도 있으면 해당 호출은
@@ -159,7 +184,10 @@ XPENDING에 없는 항목이다. **이 조건만으로 완료를 증명할 수 �
    정확히 비교한다. 이미 없는 승인 ID는 삭제 0으로 세므로 재실행해도 안전하다.
    Lua가 확인할 수 없는 실제 완료 여부는 운영자 책임이다. 잘못 승인한 읽혔지만 미완료인
    ID와 `$` 생성으로 건너뛴 ID까지 막을 수는 없다. 호출별 최대 500개를 입력하므로
-   이후 호출에 문제가 발견되면 이전 호출의 삭제는 되돌릴 수 없다.
+   이후 호출에 문제가 발견되면 이전 호출의 삭제는 되돌릴 수 없다. 함수는 종료 시
+   삭제 건수와 승인 건수를 함께 표시한다. 건수가 다르면 스트림과 승인 목록을 대조한다.
+   중간 실패 시 이미 삭제 확인된 건수를 출력하고 종료한다. Redis 응답 유실 등으로
+   마지막 호출의 결과를 알 수 없는 경우 이 값은 실제 삭제 건수의 하한이다.
 
 #### Redis 대상 확인
 
@@ -187,10 +215,14 @@ test -n "$QUEUE_REDIS_EXPECTED_RUN_ID" && test "$local_run_id" = "$QUEUE_REDIS_E
 #### 후보 및 승인 파일
 
 후보에는 userId 등의 정보가 포함된다. 저장소 밖의 운영자 전용 0700 디렉터리에
-새 후보 파일을 만들고 0600으로 보관한다. 승인 목록도 같은 디렉터리에 별도 파일로
-관리한다. Git worktree 안 경로는 거절한다. 화면이나 통상 로그에는 본문을 출력하지
-않으며 후보/삭제 개수와 파일 경로만 출력한다. 정리가 끝나거나 중단되면 후보와 승인
-목록 파일을 삭제한다. 아래 Bash 함수는 저장소 루트에서 정의한다.
+새 후보 파일을 만들고 0600으로 보관한다. OS가 자동으로 비울 수 있는 TMPDIR이나
+/tmp를 운영 후보 보관 위치로 사용하지 않는다. 승인 목록도 같은 디렉터리에 0600
+별도 파일로 관리한다. Git worktree 안 경로는 거절한다. 화면이나 통상 로그에는 본문을
+출력하지 않으며 후보/삭제/승인 개수와 파일 경로를 출력한다.
+정리가 완료되거나 중단된 뒤에도 후보와 승인 ID 파일을 7일간 보관하고, 그 후 별도
+절차로 지운다. 7일은 측정 근거가 없는 운영 보관 기간이며, 잘못 승인한 ID의 본문을
+수습할 기회를 남기고 userId가 든 파일의 보관 기간을 제한한다.
+아래 Bash 함수는 저장소 루트에서 정의한다.
 
 ```bash
 cleanup_acked() {
@@ -255,14 +287,21 @@ def cleanup():
             raise
     else:
         ids = path.read_text().splitlines()
-        if any(not re.fullmatch(r"(?:0|[1-9][0-9]*)-(?:0|[1-9][0-9]*)", id)
-               for id in ids):
-            raise ValueError("invalid approved ID list")
-        for start in range(0, max(1, len(ids)), 500):
-            deleted = call(*ids[start:start + 500])
-            if type(deleted) is not int or deleted < 0:
-                raise ValueError("invalid apply result")
-            total += deleted
+        try:
+            if any(not re.fullmatch(r"(?:0|[1-9][0-9]*)-(?:0|[1-9][0-9]*)", id)
+                   for id in ids):
+                raise ValueError("invalid approved ID list")
+            for start in range(0, max(1, len(ids)), 500):
+                deleted = call(*ids[start:start + 500])
+                if type(deleted) is not int or deleted < 0:
+                    raise ValueError("invalid apply result")
+                total += deleted
+        except (Exception, KeyboardInterrupt):
+            print(f"apply: 삭제 {total} / 승인 {len(ids)} (확인된 하한); file: {path}",
+                  flush=True)
+            raise
+        print(f"apply: 삭제 {total} / 승인 {len(ids)}; file: {path}")
+        return
     print(f"{mode}: {total} entries; file: {path}")
 
 try:
@@ -282,20 +321,57 @@ PYTHON
 
 ```bash
 umask 077
-cleanup_dir="$(mktemp -d "${TMPDIR:-/tmp}/srt-cleanup.XXXXXX")"
+cleanup_root="$HOME/.local/state/singruler/queue-cleanup"
+mkdir -p "$cleanup_root"
+chmod 700 "$cleanup_root"
+cleanup_dir="$(mktemp -d "$cleanup_root/srt-cleanup.XXXXXX")"
 cleanup_acked dry-run analysis:jobs audio-workers "$cleanup_dir/analysis-candidates.jsonl"
 cleanup_acked dry-run feedback:jobs rag-workers "$cleanup_dir/feedback-candidates.jsonl"
-# 완료 근거를 확인한 운영자가 직접 analysis-approved.ids, feedback-approved.ids 작성
+```
+
+완료 근거를 확인한 운영자가 직접 analysis-approved.ids, feedback-approved.ids를
+작성한다. 파일 권한과 승인 ID를 확인한 후에만 다음 블록을 실행한다.
+
+```bash
+chmod 600 "$cleanup_dir/analysis-approved.ids" "$cleanup_dir/feedback-approved.ids"
 cleanup_acked apply analysis:jobs audio-workers "$cleanup_dir/analysis-approved.ids"
 cleanup_acked apply feedback:jobs rag-workers "$cleanup_dir/feedback-approved.ids"
 # 새 후보 또는 잔여 항목 확인은 새 파일 이름으로 다시 dry-run
 cleanup_acked dry-run analysis:jobs audio-workers "$cleanup_dir/analysis-remaining.jsonl"
 cleanup_acked dry-run feedback:jobs rag-workers "$cleanup_dir/feedback-remaining.jsonl"
-# 정리 완료 또는 중단 후 이 작업의 후보·승인 파일만 삭제
-rm -f "$cleanup_dir/analysis-candidates.jsonl" "$cleanup_dir/feedback-candidates.jsonl" \
-  "$cleanup_dir/analysis-approved.ids" "$cleanup_dir/feedback-approved.ids" \
-  "$cleanup_dir/analysis-remaining.jsonl" "$cleanup_dir/feedback-remaining.jsonl"
-rmdir "$cleanup_dir"
+```
+
+정리를 종료하거나 중단한 시점에 보관 시작을 기록한다. 기한 내에는 파일을 보존한다.
+정리를 다시 시작했다면 최종 종료 시점을 다시 기록한다.
+
+```bash
+touch "${cleanup_dir:?cleanup directory required}/.retention-start"
+```
+
+보관 시작 후 7일이 지나면 이 작업의 후보·승인 파일을 아래 별도 블록으로 정리한다.
+보관 표시가 없거나 7일이 지나지 않은 경우에는 파일을 지우지 않는다.
+
+```bash
+if python3 - "${cleanup_dir:?cleanup directory required}/.retention-start" <<'PYTHON'
+import sys
+import time
+from pathlib import Path
+
+try:
+    age = time.time() - Path(sys.argv[1]).stat().st_mtime
+except OSError:
+    sys.exit(1)
+sys.exit(0 if age >= 7 * 24 * 60 * 60 else 1)
+PYTHON
+then
+  rm -f "$cleanup_dir/analysis-candidates.jsonl" "$cleanup_dir/feedback-candidates.jsonl" \
+    "$cleanup_dir/analysis-approved.ids" "$cleanup_dir/feedback-approved.ids" \
+    "$cleanup_dir/analysis-remaining.jsonl" "$cleanup_dir/feedback-remaining.jsonl" \
+    "$cleanup_dir/.retention-start"
+  rmdir "$cleanup_dir"
+else
+  printf '%s\n' '보관 시작 후 7일이 지나야 파일을 삭제할 수 있습니다.'
+fi
 ```
 
 지운 항목은 되돌릴 수 없다. 이번 개발에서는 일회용 로컬 Redis 테스트까지만 수행하며
