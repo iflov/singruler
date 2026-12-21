@@ -13,6 +13,7 @@ class FormantFrames:
     f1_hz: np.ndarray
     f2_hz: np.ndarray
     rms: np.ndarray
+    hop_s: float
 
 
 class FormantExtractor(Protocol):
@@ -69,4 +70,4 @@ class LpcFormantExtractor:
             if resonances.size >= 2:
                 f1[index], f2[index] = resonances[:2]
 
-        return FormantFrames(times, f1, f2, rms)
+        return FormantFrames(times, f1, f2, rms, hop_length / analysis_rate)
