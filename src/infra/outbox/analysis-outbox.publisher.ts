@@ -14,6 +14,7 @@ import { OutboxEvent } from './entities/outbox-event.entity';
 const BATCH_SIZE = 10;
 const POLL_INTERVAL_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 60_000;
+const PUBLISH_TIMEOUT_MS = 5_000;
 
 @Injectable()
 export class AnalysisOutboxPublisher implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -102,10 +103,32 @@ export class AnalysisOutboxPublisher implements OnApplicationBootstrap, OnApplic
       throw new Error(`Unsupported outbox event type: ${eventType}`);
     }
 
-    await this.jobsProducer.enqueueAnalysis({
-      ...event.payload,
-      outboxId: event.id,
+    // The enqueue runs inside the batch transaction while holding
+    // FOR UPDATE SKIP LOCKED rows. ioredis buffers commands indefinitely when
+    // the queue is unreachable, so without a deadline the transaction would stay
+    // idle-in-transaction and publishing would stall instead of backing off.
+    await this.withTimeout(
+      this.jobsProducer.enqueueAnalysis({
+        ...event.payload,
+        outboxId: event.id,
+      }),
+      `Analysis enqueue timed out after ${PUBLISH_TIMEOUT_MS}ms`,
+    );
+  }
+
+  private async withTimeout<T>(work: Promise<T>, message: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), PUBLISH_TIMEOUT_MS);
     });
+
+    try {
+      return await Promise.race([work, deadline]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   private retryDelayMs(attemptCount: number): number {

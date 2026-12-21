@@ -78,4 +78,23 @@ describe('AnalysisOutboxPublisher', () => {
     expect(event.dispatchedAt).toBeNull();
     expect(event.lastError).toBe('redis unavailable');
   });
+
+  it('gives up on a hung enqueue instead of holding the batch transaction open', async () => {
+    jest.useFakeTimers();
+    try {
+      const { event, producer, publisher } = createHarness();
+      // ioredis buffers commands indefinitely while the queue is unreachable.
+      jest.mocked(producer.enqueueAnalysis).mockReturnValueOnce(new Promise(() => undefined));
+
+      const pending = publisher.publishPending();
+      await jest.advanceTimersByTimeAsync(5_000);
+
+      await expect(pending).resolves.toBe(0);
+      expect(event.dispatchedAt).toBeNull();
+      expect(event.attemptCount).toBe(1);
+      expect(event.lastError).toContain('timed out');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
