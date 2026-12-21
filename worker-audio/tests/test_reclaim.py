@@ -6,7 +6,7 @@ from typing import Mapping
 
 import pytest
 
-from worker_audio.__main__ import process_message, process_pending
+from worker_audio.__main__ import ensure_consumer_group, process_message, process_pending
 from worker_audio.config import WorkerConfig
 
 
@@ -32,6 +32,23 @@ def make_config(max_retries: int = 3) -> WorkerConfig:
         dlq_stream="analysis:dlq",
         reclaim_count=10,
     )
+
+
+class FakeGroupRedis:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, bool]] = []
+
+    def xgroup_create(self, stream: str, group: str, *, id: str, mkstream: bool) -> bool:
+        self.calls.append((stream, group, id, mkstream))
+        return True
+
+
+def test_new_consumer_group_reads_jobs_queued_before_worker_start() -> None:
+    redis = FakeGroupRedis()
+
+    ensure_consumer_group(redis, make_config())
+
+    assert redis.calls == [("analysis:jobs", "audio-workers", "0-0", True)]
 
 
 class FakeRedis:

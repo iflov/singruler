@@ -119,6 +119,7 @@ export const validationSchema = Joi.object({
   ANALYSIS_GROUP: Joi.string().default('audio-workers'),
   FEEDBACK_STREAM: Joi.string().default('feedback:jobs'),
   FEEDBACK_GROUP: Joi.string().default('rag-workers'),
+  STREAM_MAXLEN: Joi.number().integer().positive().default(10_000),
   RAG_ADMIN_EMAILS: Joi.string().allow('').default(''),
   GOOGLE_APPLICATION_CREDENTIALS: Joi.string().allow(''),
   GRAFANA_HOST_PORT: Joi.number().port().default(3001),

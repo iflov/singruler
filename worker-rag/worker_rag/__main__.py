@@ -49,6 +49,9 @@ def main() -> int:
 
 def ensure_consumer_group(redis_client: Redis, config: WorkerConfig) -> None:
     try:
+        # id="0-0" so jobs the API enqueued before this worker first started are
+        # still delivered; the producer trims the stream with MAXLEN so an
+        # existing-stream group creation cannot replay unbounded history.
         redis_client.xgroup_create(config.stream, config.group, id="0-0", mkstream=True)
         logger.info("Created Redis consumer group %s on %s", config.group, config.stream)
     except ResponseError as error:
