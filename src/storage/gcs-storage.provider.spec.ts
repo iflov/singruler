@@ -54,6 +54,38 @@ describe('GcsStorageProvider', () => {
     expect(url.searchParams.get('X-Goog-SignedHeaders')).toBe('host');
   });
 
+  it('reports the same byte ceiling it signed into the extension header', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-07-01T00:00:00.000Z'));
+    const provider = new GcsStorageProvider(
+      createConfig({ GCS_BUCKET: 'prod-bucket', MAX_AUDIO_UPLOAD_BYTES: 12_345 }),
+    );
+    const getSignedUrl = jest.fn().mockResolvedValue(['https://storage.test/signed']);
+    const storage = Reflect.get(provider, 'storage') as {
+      bucket: (name: string) => {
+        file: (key: string) => { getSignedUrl: typeof getSignedUrl };
+      };
+    };
+    jest.spyOn(storage, 'bucket').mockReturnValue({
+      file: jest.fn().mockReturnValue({ getSignedUrl }),
+    });
+
+    const result = await provider.createUploadUrl({
+      contentType: 'audio/webm',
+      objectKey: 'key.webm',
+    });
+
+    // The client echoes maxBytes back as x-goog-content-length-range; a value
+    // that differs from the signed one fails with SignatureDoesNotMatch.
+    expect(result.maxBytes).toBe(12_345);
+    expect(getSignedUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extensionHeaders: expect.objectContaining({
+          'x-goog-content-length-range': `1,${result.maxBytes}`,
+        }),
+      }),
+    );
+  });
+
   it('uses production V4 signing arguments when no fake-storage endpoint is configured', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-07-01T00:00:00.000Z'));
     const provider = new GcsStorageProvider(
@@ -73,6 +105,7 @@ describe('GcsStorageProvider', () => {
       provider.createUploadUrl({ contentType: 'audio/webm', objectKey: 'key.webm' }),
     ).resolves.toEqual({
       expiresAt: new Date('2026-07-01T00:15:00.000Z'),
+      maxBytes: 52_428_800,
       url: 'https://storage.test/signed',
     });
     expect(storage.bucket).toHaveBeenCalledWith('prod-bucket');

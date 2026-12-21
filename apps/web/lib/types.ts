@@ -63,6 +63,8 @@ export interface SessionPageResponse {
 
 export interface UploadUrlResponse {
   expiresAt: string;
+  /** Byte ceiling baked into the signed x-goog-content-length-range header. */
+  maxBytes: number;
   objectKey: string;
   sessionId: string;
   uploadUrl: string;

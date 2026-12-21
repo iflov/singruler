@@ -7,6 +7,7 @@ import type {
   ObjectMetadata,
   SignedUrlResponse,
   StoragePort,
+  UploadUrlSignature,
 } from './storage.port';
 
 @Injectable()
@@ -40,12 +41,13 @@ export class GcsStorageProvider implements StoragePort {
     return `users/${userId}/sessions/${sessionId}/recording${normalizedExt}`;
   }
 
-  async createUploadUrl(args: CreateUploadUrlArgs): Promise<SignedUrlResponse> {
+  async createUploadUrl(args: CreateUploadUrlArgs): Promise<UploadUrlSignature> {
     const expiresAt = new Date(Date.now() + this.ttlMs);
 
     if (this.isLocalFakeStorage()) {
       return {
         expiresAt,
+        maxBytes: this.maxAudioUploadBytes,
         url: this.buildLocalFakeUrl(args.objectKey, expiresAt),
       };
     }
@@ -64,7 +66,7 @@ export class GcsStorageProvider implements StoragePort {
         version: 'v4',
       });
 
-    return { expiresAt, url };
+    return { expiresAt, maxBytes: this.maxAudioUploadBytes, url };
   }
 
   async createDownloadUrl(objectKey: string): Promise<SignedUrlResponse> {

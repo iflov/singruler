@@ -15,6 +15,12 @@ import { SessionRepository } from './repository/session.repository';
 
 export interface UploadUrlResponse {
   expiresAt: string;
+  /**
+   * The byte ceiling baked into the signed URL's x-goog-content-length-range
+   * extension header. The client must echo the same value or GCS rejects the
+   * upload with SignatureDoesNotMatch.
+   */
+  maxBytes: number;
   objectKey: string;
   sessionId: string;
   uploadUrl: string;
@@ -92,6 +98,7 @@ export class SessionsService {
 
     return {
       expiresAt: toIsoString(signedUrl.expiresAt),
+      maxBytes: signedUrl.maxBytes,
       objectKey,
       sessionId,
       uploadUrl: signedUrl.url,

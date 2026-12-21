@@ -48,6 +48,7 @@ describe('session flow helpers', () => {
             code: 201,
             data: {
               expiresAt: '2026-01-01T00:10:00.000Z',
+              maxBytes: 52_428_800,
               objectKey: 'users/u1/sessions/session-uploaded/recording.wav',
               sessionId: 'session-uploaded',
               uploadUrl: 'https://storage.example.com/signed',
@@ -82,6 +83,46 @@ describe('session flow helpers', () => {
     expect(fetchMock.mock.calls[2]?.[1]).toEqual(expect.objectContaining({ method: 'POST' }));
   });
 
+  it('accepts a recording whose browser MIME type is empty and echoes the signed byte ceiling', async () => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+    const confirmed = { ...session('uploaded'), id: 'session-m4a' };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          code: 201,
+          data: {
+            expiresAt: '2026-01-01T00:10:00.000Z',
+            // An operator-tuned server limit; the client must not echo its own.
+            maxBytes: 12_345_678,
+            objectKey: 'users/u1/sessions/session-m4a/recording.m4a',
+            sessionId: 'session-m4a',
+            uploadUrl: 'https://storage.example.com/signed',
+          },
+          message: 'ok',
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: confirmed, message: 'ok' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Safari and some Windows Chrome setups leave File.type empty for .m4a.
+    await expect(uploadAudioFile(new File(['a'], 'voice.m4a', { type: '' }))).resolves.toEqual(
+      confirmed,
+    );
+    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain('audio/mp4');
+    expect(fetchMock.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({
+        headers: {
+          'content-type': 'audio/mp4',
+          'x-goog-content-length-range': '1,12345678',
+          'x-goog-if-generation-match': '0',
+        },
+        method: 'PUT',
+      }),
+    );
+  });
+
   it('rejects non-audio files before requesting a signed URL', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -89,6 +130,9 @@ describe('session flow helpers', () => {
     await expect(
       uploadAudioFile(new File(['text'], 'notes.txt', { type: 'text/plain' })),
     ).rejects.toThrow('오디오 파일만');
+    await expect(uploadAudioFile(new File(['text'], 'notes.txt', { type: '' }))).rejects.toThrow(
+      '오디오 파일만',
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
