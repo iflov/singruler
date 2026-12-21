@@ -92,15 +92,24 @@ export class SessionRepository {
       .leftJoinAndSelect('session.metric', 'metric')
       .leftJoinAndSelect('session.weaknessFlags', 'weaknessFlag')
       .where('session.user_id = :userId', { userId })
-      .orderBy('session.created_at', 'DESC')
+      // take() with joins makes TypeORM resolve orderBy against entity metadata, so
+      // this must be the property name; the column name throws at query time.
+      .orderBy('session.createdAt', 'DESC')
       .addOrderBy('session.id', 'DESC')
       .take(limit);
 
     if (cursor !== null) {
-      query.andWhere('(session.created_at, session.id) < (:createdAt, :id)', {
-        createdAt: cursor.createdAt,
-        id: cursor.id,
-      });
+      // created_at is timestamptz (microseconds) but the driver hands back a JS
+      // Date (milliseconds), so a cursor carrying the truncated value would skip
+      // every row inside the sub-millisecond gap. Resolve the boundary row in the
+      // database instead so the comparison runs at full precision. The subquery
+      // is owner-scoped, so a foreign cursor id yields NULL and an empty page.
+      query.andWhere(
+        '(session.created_at, session.id) < (SELECT cursor_row.created_at, cursor_row.id' +
+          ' FROM sessions cursor_row' +
+          ' WHERE cursor_row.id = :cursorId AND cursor_row.user_id = :userId)',
+        { cursorId: cursor.id },
+      );
     }
 
     return query.getMany();

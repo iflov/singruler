@@ -139,6 +139,9 @@ export class SessionsService {
 
     return {
       items: page.map((session) => this.toSessionResponse(session)),
+      // createdAt is carried for validation and debuggability only; the
+      // repository resolves the ordering boundary from the id in SQL so the
+      // millisecond-truncated Date here cannot skip rows.
       nextCursor:
         hasNextPage && last !== undefined
           ? Buffer.from(

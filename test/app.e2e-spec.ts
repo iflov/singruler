@@ -891,6 +891,46 @@ describe('AppController (e2e)', () => {
     });
   });
 
+  it('pages through sessions created within the same millisecond without skipping any', async () => {
+    const owner = await registerAndLogin('page-owner');
+    const sessionIds: string[] = [];
+
+    for (let index = 0; index < 5; index += 1) {
+      const sessionId = await seedAnalyzedSession({
+        analyzerVersion: 'pyin-1',
+        createdAt: new Date('2026-01-01T00:00:00.123Z'),
+        pitchStabilityCents: 1,
+        userId: owner.userId,
+      });
+      // A JS Date cannot carry microseconds, so set them in SQL.
+      await dataSource.query('UPDATE sessions SET created_at = $2::timestamptz WHERE id = $1', [
+        sessionId,
+        `2026-01-01T00:00:00.123${index}00Z`,
+      ]);
+      sessionIds.push(sessionId);
+    }
+
+    const seenIds: string[] = [];
+    let cursor: string | null = null;
+
+    for (let page = 0; page < 3; page += 1) {
+      const response: { body: unknown } = await request(baseUrl)
+        .get('/v1/sessions')
+        .query(cursor === null ? { limit: 2 } : { cursor, limit: 2 })
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .expect(200);
+      const { data } = response.body as {
+        data: { items: Array<{ id: string }>; nextCursor: string | null };
+      };
+
+      seenIds.push(...data.items.map((item) => item.id));
+      cursor = data.nextCursor;
+    }
+
+    expect(seenIds).toEqual([...sessionIds].reverse());
+    expect(cursor).toBeNull();
+  });
+
   it('reads grounded feedback, enqueues regeneration, restricts KB reindex, and enforces ownership', async () => {
     await redis.del(feedbackStream);
     const owner = await registerAndLogin('feedback-owner');
