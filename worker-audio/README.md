@@ -34,3 +34,25 @@ PYTHONPATH=worker-audio WORKER_ONCE=true python -m worker_audio
 
 - 성공 시에만 `XACK`합니다.
 - 실패 시 `sessions.status='failed'`를 기록하고, 실패 메시지는 pending에 남겨 후속 재시도/DLQ 슬라이스에서 처리합니다.
+
+## 오디오 디코딩
+
+WAV·FLAC 등 libsndfile에서 열 수 있는 입력은 기존 분석 경로를 사용합니다.
+M4A(AAC), ADTS AAC, WebM(Opus)은 libsndfile에서 열리지 않을 때 FFmpeg로
+디코딩합니다. FFmpeg 9.1 최소 빌드는 워커 이미지에 포함되어 있습니다.
+로컬에서 이 경로를 테스트하려면 `fd` 프로토콜을 지원하는 FFmpeg 9.1을 PATH에 둡니다.
+
+FFmpeg는 입력 바이트를 임시 파일의 열린 파일 디스크립터로만 받고, 48 kHz mono
+float32 PCM을 표준 출력으로 반환합니다. 워커는 `MAX_AUDIO_DURATION_S`(기본 600초)를
+실제 출력 샘플 수에 적용하며 디코딩 제한 시간은 30초입니다. 지원되지 않는 코덱,
+손상된 입력, 오디오 없는 파일, 빈 업로드 또는 제한 위반은 분석 실패로 처리됩니다.
+
+합성 fixture의 생성 명령은 `tests/fixtures/README.md`에 있습니다.
+
+```bash
+PYTHONPATH=worker-audio python -m pytest worker-audio/tests -q
+```
+
+FFmpeg가 로컬에 없으면 새 디코더 테스트는 건너뜁니다. 워커 이미지에서 같은 테스트를
+실행해 포함된 최소 빌드로 확인합니다. 라이선스와 갱신 절차는
+[ADR-004](../docs/adr/ADR-004-audio-pitch-extraction.md)를 참고합니다.

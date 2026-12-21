@@ -7,6 +7,7 @@ import numpy as np
 import soundfile as sf
 
 from .config import ANALYZER_VERSION, MAX_AUDIO_DURATION_S, MIN_VOICED_FRAMES, WorkerConfig
+from .decoder import decode_audio_bytes
 from .pitch import PitchExtractor, PyinPitchExtractor
 from .storage import download_object
 
@@ -43,12 +44,17 @@ def analyze_audio_bytes(
     *,
     max_duration_s: float = MAX_AUDIO_DURATION_S,
 ) -> AudioMetrics:
-    with sf.SoundFile(io.BytesIO(audio_bytes)) as audio_file:
-        encoded_duration_s = float(audio_file.frames / audio_file.samplerate)
-        if encoded_duration_s > max_duration_s:
-            raise ValueError(f"Audio duration exceeds {max_duration_s:g} seconds")
-        samples = audio_file.read(dtype="float32", always_2d=True)
-        sample_rate = audio_file.samplerate
+    try:
+        audio_file = sf.SoundFile(io.BytesIO(audio_bytes))
+    except sf.LibsndfileError:
+        samples, sample_rate = decode_audio_bytes(audio_bytes, max_duration_s)
+    else:
+        with audio_file:
+            encoded_duration_s = float(audio_file.frames / audio_file.samplerate)
+            if encoded_duration_s > max_duration_s:
+                raise ValueError(f"Audio duration exceeds {max_duration_s:g} seconds")
+            samples = audio_file.read(dtype="float32", always_2d=True)
+            sample_rate = audio_file.samplerate
 
     if sample_rate <= 0:
         raise ValueError("Audio sample rate must be positive")
