@@ -3,8 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from dataclasses import replace
 from typing import Mapping
+import multiprocessing
+import os
+from uuid import uuid4
 
 import pytest
+from redis import Redis
 
 from worker_audio.__main__ import ensure_consumer_group, process_message, process_pending
 from worker_audio.config import WorkerConfig
@@ -60,6 +64,8 @@ class FakeRedis:
         self.messages = messages or []
         self.delivery_count = delivery_count
         self.acked: list[tuple[str, str, str]] = []
+        self.deleted: list[tuple[str, str]] = []
+        self.transactions: list[list[tuple[str, ...]]] = []
         self.dlq_entries: list[tuple[str, dict[str, str]]] = []
 
     def xautoclaim(
@@ -98,6 +104,37 @@ class FakeRedis:
         self.acked.append((stream, group, message_id))
         return 1
 
+    def pipeline(self, transaction: bool = True) -> FakePipeline:
+        assert transaction
+        return FakePipeline(self)
+
+
+class FakePipeline:
+    def __init__(self, redis: FakeRedis) -> None:
+        self.redis = redis
+        self.commands: list[tuple[str, ...]] = []
+
+    def __enter__(self) -> FakePipeline:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        pass
+
+    def xack(self, stream: str, group: str, message_id: str) -> None:
+        self.commands.append(("xack", stream, group, message_id))
+
+    def xdel(self, stream: str, message_id: str) -> None:
+        self.commands.append(("xdel", stream, message_id))
+
+    def execute(self) -> list[int]:
+        self.redis.transactions.append(self.commands)
+        for command in self.commands:
+            if command[0] == "xack":
+                self.redis.acked.append((command[1], command[2], command[3]))
+            elif command[0] == "xdel":
+                self.redis.deleted.append((command[1], command[2]))
+        return [1] * len(self.commands)
+
 
 def test_process_pending_reprocesses_reclaimed_messages(monkeypatch: pytest.MonkeyPatch) -> None:
     redis = FakeRedis(
@@ -122,6 +159,7 @@ def test_process_pending_reprocesses_reclaimed_messages(monkeypatch: pytest.Monk
     ]
     assert redis.dlq_entries == []
     assert redis.acked == []
+    assert redis.deleted == []
 
 
 def test_process_pending_moves_exhausted_messages_to_dlq(
@@ -146,6 +184,11 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
     assert processed == []
     assert failed_sessions == ["session-2"]
     assert redis.acked == [("analysis:jobs", "audio-workers", "1782379900000-1")]
+    assert redis.deleted == [("analysis:jobs", "1782379900000-1")]
+    assert redis.transactions == [[
+        ("xack", "analysis:jobs", "audio-workers", "1782379900000-1"),
+        ("xdel", "analysis:jobs", "1782379900000-1"),
+    ]]
     assert redis.dlq_entries == [
         (
             "analysis:dlq",
@@ -172,6 +215,7 @@ def test_process_pending_ignores_empty_reclaim_result(
     assert process_pending(redis, make_config()) == 0
     assert redis.dlq_entries == []
     assert redis.acked == []
+    assert redis.deleted == []
 
 
 def test_process_message_acks_completed_outbox_duplicate_without_reanalysis(
@@ -192,6 +236,10 @@ def test_process_message_acks_completed_outbox_duplicate_without_reanalysis(
     )
 
     assert redis.acked == [("analysis:jobs", "audio-workers", "1782379900000-2")]
+    assert redis.transactions == [[
+        ("xack", "analysis:jobs", "audio-workers", "1782379900000-2"),
+        ("xdel", "analysis:jobs", "1782379900000-2"),
+    ]]
 
 
 def test_transient_failure_stays_retryable_instead_of_marking_session_failed(
@@ -215,6 +263,7 @@ def test_transient_failure_stays_retryable_instead_of_marking_session_failed(
     )
 
     assert redis.acked == []
+    assert redis.deleted == []
 
 
 def test_main_reclaims_pending_before_blocking_read() -> None:
@@ -223,3 +272,133 @@ def test_main_reclaims_pending_before_blocking_read() -> None:
     assert source.index("reclaimed_count = process_pending(redis_client, config)") < source.index(
         "messages = redis_client.xreadgroup("
     )
+
+
+@pytest.fixture
+def queued_redis():
+    redis_url = os.getenv("REDIS_TEST_URL")
+    if not redis_url:
+        pytest.skip("REDIS_TEST_URL is required for real Redis tests")
+    client = Redis.from_url(redis_url, decode_responses=True)
+    prefix = f"srt1-audio:{uuid4()}"
+    config = replace(
+        make_config(),
+        redis_url=redis_url,
+        stream=f"{prefix}:jobs",
+        dlq_stream=f"{prefix}:dlq",
+        xautoclaim_min_idle_ms=0,
+        worker_once=False,
+    )
+    ensure_consumer_group(client, config)
+    try:
+        yield client, config
+    finally:
+        client.delete(config.stream, config.dlq_stream)
+        client.close()
+
+
+def enqueue_and_read(client, config):
+    fields = {"sessionId": "s-1", "objectKey": "audio.wav", "outboxId": "event-1"}
+    job_id = client.xadd(config.stream, fields)
+    result = client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+    assert result == [[config.stream, [(job_id, fields)]]]
+    return job_id, fields
+
+
+def stub_audio_processing(monkeypatch, *, duplicate=False):
+    from worker_audio.processor import AudioMetrics
+
+    monkeypatch.setattr("worker_audio.__main__.is_analysis_job_completed", lambda *_: duplicate)
+    monkeypatch.setattr("worker_audio.__main__.mark_processing", lambda *_: None)
+    monkeypatch.setattr(
+        "worker_audio.__main__.analyze",
+        lambda *_: AudioMetrics(1.0, 1.0, 0.0, 220.0, 220.0, 1.0, 10, "test"),
+    )
+    monkeypatch.setattr("worker_audio.__main__.save_metrics_and_flags", lambda *_, **__: None)
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_terminal_audio_job_disappears_from_stream_and_pending(queued_redis, monkeypatch, duplicate):
+    client, config = queued_redis
+    job_id, fields = enqueue_and_read(client, config)
+    stub_audio_processing(monkeypatch, duplicate=duplicate)
+    if duplicate:
+        monkeypatch.setattr("worker_audio.__main__.analyze", lambda *_: pytest.fail("duplicate analyzed"))
+
+    process_message(client, config, job_id, fields)
+
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+
+
+def test_exhausted_audio_job_moves_to_dlq_and_disappears(queued_redis, monkeypatch):
+    client, config = queued_redis
+    config = replace(config, max_retries=1, consumer="worker-2")
+    job_id, fields = enqueue_and_read(client, replace(config, consumer="worker-1"))
+    monkeypatch.setattr("worker_audio.__main__.mark_failed", lambda *_: None)
+
+    assert process_pending(client, config) == 1
+
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert [entry for _, entry in client.xrange(config.dlq_stream)] == [
+        {
+            **fields,
+            "deliveryCount": "2",
+            "failedReason": "max_retries_exceeded",
+            "originalMessageId": job_id,
+        }
+    ]
+
+
+def test_failed_audio_job_stays_pending_and_is_reclaimed(queued_redis, monkeypatch):
+    client, config = queued_redis
+    job_id, fields = enqueue_and_read(client, config)
+    stub_audio_processing(monkeypatch)
+
+    def unavailable(*_):
+        raise IOError("storage unavailable")
+
+    monkeypatch.setattr("worker_audio.__main__.analyze", unavailable)
+    process_message(client, config, job_id, fields)
+
+    assert client.xrange(config.stream, job_id, job_id) == [(job_id, fields)]
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+
+    stub_audio_processing(monkeypatch)
+    assert process_pending(client, replace(config, consumer="worker-2")) == 1
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+
+
+def crash_audio_worker(config):
+    from worker_audio import __main__ as worker
+
+    worker.is_analysis_job_completed = lambda *_: False
+    worker.mark_processing = lambda *_: None
+    worker.analyze = lambda *_: os._exit(23)
+    client = Redis.from_url(config.redis_url, decode_responses=True)
+    messages = client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+    job_id, fields = messages[0][1][0]
+    worker.process_message(client, config, job_id, fields)
+
+
+def test_audio_worker_exit_during_processing_leaves_job_reclaimable(queued_redis, monkeypatch):
+    client, config = queued_redis
+    fields = {"sessionId": "s-1", "objectKey": "audio.wav", "outboxId": "event-1"}
+    job_id = client.xadd(config.stream, fields)
+    child = multiprocessing.get_context("spawn").Process(target=crash_audio_worker, args=(config,))
+    child.start()
+    child.join(timeout=30)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("worker did not exit")
+    assert child.exitcode == 23
+    assert client.xrange(config.stream, job_id, job_id) == [(job_id, fields)]
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+
+    stub_audio_processing(monkeypatch)
+    assert process_pending(client, replace(config, consumer="worker-2")) == 1
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0

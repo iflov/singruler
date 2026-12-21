@@ -107,7 +107,7 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 ## 배포 패키지
 
 - `infra/k8s`: Namespace, Postgres, Redis 2개, migration Job, API, worker-audio, worker-rag, backup, observability.
-- `scripts/deploy-k8s.sh`: stateful dependency → migration → API/workers 순서와 Secret 사전 조건을 강제합니다.
+- `scripts/deploy-k8s.sh`: stateful dependency → Redis 큐 길이 및 producer 중단 조건 확인 → migration → API rollout → workers rollout 확인 → Prometheus 설정 갱신과 Secret 사전 조건을 강제합니다.
 - `infra/terraform`: Spot worker pool, audio/web/backup GCS, 정적 웹용 글로벌 HTTPS LB/CDN/인증서를 관리합니다. 이번 배포의 Terraform 변경 결과는 `11 added / 0 changed / 0 destroyed`였고 web/API 인증서가 모두 `Active`임을 확인했습니다.
 - `scripts/deploy-web.sh`: Next.js static export를 Terraform-managed web bucket으로 동기화합니다.
 - `.github/workflows/ci.yml`: API, web, 두 worker와 세 컨테이너 이미지를 검증합니다. 실제 push/deploy 단계는 credential 구성 전까지 넣지 않았습니다.

@@ -49,9 +49,9 @@ def main() -> int:
 
 def ensure_consumer_group(redis_client: Redis, config: WorkerConfig) -> None:
     try:
-        # id="0-0" so jobs the API enqueued before this worker first started are
-        # still delivered; the producer trims the stream with MAXLEN so an
-        # existing-stream group creation cannot replay unbounded history.
+        # id="0-0" so jobs enqueued before this worker first starts are still
+        # delivered. Completed jobs are deleted; legacy ACKed entries require
+        # the one-time cleanup documented in ADR-003.
         redis_client.xgroup_create(config.stream, config.group, id="0-0", mkstream=True)
         logger.info("Created Redis consumer group %s on %s", config.group, config.stream)
     except ResponseError as error:
@@ -122,6 +122,15 @@ def get_delivery_count(
     return int(delivery_count) if delivery_count is not None else 1
 
 
+def acknowledge_and_delete(redis_client: Redis, config: WorkerConfig, message_id: str) -> None:
+    # Each job stream has exactly one consumer group. XDEL removes the payload
+    # for every group, so ACK and deletion must happen together after completion.
+    with redis_client.pipeline(transaction=True) as pipeline:
+        pipeline.xack(config.stream, config.group, message_id)
+        pipeline.xdel(config.stream, message_id)
+        pipeline.execute()
+
+
 def move_to_dlq(
     redis_client: Redis,
     config: WorkerConfig,
@@ -138,7 +147,7 @@ def move_to_dlq(
             "originalMessageId": message_id,
         },
     )
-    redis_client.xack(config.stream, config.group, message_id)
+    acknowledge_and_delete(redis_client, config, message_id)
     logger.warning(
         "Moved feedback job %s to %s after %d deliveries",
         message_id,
@@ -176,10 +185,10 @@ def process_message(
             )
         else:
             raise ValueError(f"Unsupported feedback job type: {job_type!r}")
-        redis_client.xack(config.stream, config.group, message_id)
+        acknowledge_and_delete(redis_client, config, message_id)
     except JobOwnershipError:
         logger.warning("Rejected feedback job %s because userId did not own session", message_id)
-        redis_client.xack(config.stream, config.group, message_id)
+        acknowledge_and_delete(redis_client, config, message_id)
     except Exception:
         logger.exception("Failed to process feedback job %s", message_id)
         if config.worker_once:

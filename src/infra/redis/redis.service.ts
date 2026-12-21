@@ -101,11 +101,7 @@ export class RedisService implements OnModuleDestroy {
     return client.expire(key, ttlSeconds);
   }
 
-  async xAdd(
-    stream: string,
-    fields: Record<string, string>,
-    options: { maxLen?: number } = {},
-  ): Promise<string> {
+  async xAdd(stream: string, fields: Record<string, string>): Promise<string> {
     const entries = Object.entries(fields);
 
     if (entries.length === 0) {
@@ -114,11 +110,8 @@ export class RedisService implements OnModuleDestroy {
 
     const client = await this.getRequiredConnectedClient();
     const flatFields = entries.flatMap(([key, value]) => [key, value]);
-    // XACK does not delete entries, so an untrimmed stream grows forever and a
-    // consumer group recreated with id=0-0 replays the whole history.
-    const trim = options.maxLen === undefined ? [] : ['MAXLEN', '~', String(options.maxLen)];
-
-    const entryId = await client.xadd(stream, ...trim, '*', ...flatFields);
+    // Retain unread and pending jobs. Workers remove entries after completion.
+    const entryId = await client.xadd(stream, '*', ...flatFields);
 
     if (entryId === null) {
       throw new Error('Redis XADD did not return an entry id');
