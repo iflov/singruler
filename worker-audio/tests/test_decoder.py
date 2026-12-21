@@ -19,7 +19,14 @@ FORMATS = [
     ("tone-stereo-44100.m4a", 44100, 2),
     ("tone-mono-48000.aac", 48000, 1),
     ("tone-stereo-48000.webm", 48000, 2),
+    ("tone-apple-stereo-44100.aac", 44100, 2),
+    ("tone-apple-stereo-44100.m4a", 44100, 2),
 ]
+# Independently counted from the ADTS frame headers in fixtures/README.md.
+ADTS_RAW_DATA_BLOCKS = {
+    "tone-mono-48000.aac": 95,
+    "tone-apple-stereo-44100.aac": 89,
+}
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg not installed")
 
 
@@ -40,8 +47,15 @@ def test_compressed_audio_matches_wav(filename, sample_rate, channels):
     expected = analyze_audio_bytes(wav_tone(sample_rate, channels))
     metrics = analyze_audio_bytes((FIXTURES / filename).read_bytes())
 
-    # AAC priming/padding and Opus packet boundaries can shift duration by a few frames.
-    assert metrics.duration_s == pytest.approx(expected.duration_s, abs=0.06)
+    if filename in ADTS_RAW_DATA_BLOCKS:
+        encoded_duration_s = ADTS_RAW_DATA_BLOCKS[filename] * 1024 / sample_rate
+        assert metrics.duration_s == pytest.approx(encoded_duration_s, abs=1 / sample_rate, rel=0)
+        # AAC-LC fixtures from the FFmpeg and Apple encoders: priming up to
+        # 2112 samples plus at most 1023 samples of final block padding.
+        assert 0 <= metrics.duration_s - expected.duration_s <= (2112 + 1023) / sample_rate
+    else:
+        # M4A priming/padding and Opus packet boundaries can shift duration by a few frames.
+        assert metrics.duration_s == pytest.approx(expected.duration_s, abs=0.06)
     assert metrics.f0_min_hz == pytest.approx(expected.f0_min_hz, rel=0.02)
     assert metrics.f0_max_hz == pytest.approx(expected.f0_max_hz, rel=0.02)
     assert metrics.voiced_ratio == pytest.approx(expected.voiced_ratio, abs=0.05)
@@ -51,6 +65,12 @@ def test_compressed_audio_matches_wav(filename, sample_rate, channels):
 def test_compressed_audio_respects_duration_limit(filename):
     with pytest.raises(ValueError, match="Audio duration exceeds 1 seconds"):
         analyze_audio_bytes((FIXTURES / filename).read_bytes(), max_duration_s=1.0)
+
+
+@pytest.mark.parametrize("filename", ADTS_RAW_DATA_BLOCKS)
+def test_adts_padding_can_exceed_original_duration_limit(filename):
+    with pytest.raises(ValueError, match="Audio duration exceeds 2 seconds"):
+        analyze_audio_bytes((FIXTURES / filename).read_bytes(), max_duration_s=2.0)
 
 
 def test_duration_limit_ignores_false_container_duration():

@@ -86,6 +86,21 @@ subprocess로 호출한다. 조사 원문은 `~/worklog/evidence/SingRuler/SRT-2
 실패에서도 자식 프로세스를 회수하며 임시 파일을 닫는다. 지원되는 소리는 기존 pYIN
 추출기로 전달하며 `analyzer_version`은 유지한다.
 
+### ADTS AAC 길이의 한계 (2026-12-21, SR-12)
+
+ADTS에는 인코더의 앞 패딩(priming)과 마지막 AAC 블록을 채우는 끝 샘플 수를 기록할
+필드가 없다. AAC-LC는 raw data block당 1024샘플을 디코딩하므로 길이는 파일의 raw data
+block 수를 기준으로 산출한다. Apple의 AAC-LC 인코더에서 앞 패딩 2112샘플과 끝 채움
+최대 1023샘플이 더해지면 원본보다 `(2112 + 1023) / 샘플률`초 길 수 있다.
+44.1 kHz에서는 약 0.071초, 48 kHz에서는 약 0.065초이며 샘플률이 낮을수록 비례해 커진다.
+다른 인코더는 앞 패딩이 다를 수 있다. [Apple의 AAC 인코딩 배경 문서](https://developer.apple.com/documentation/quicktime-file-format/background_aac_encoding)와
+Main CT 실측 `~/worklog/evidence/SingRuler/SRT-2/mainct-rerun-2bc51b0/`를 근거로 한다.
+
+길이 상한은 실제 디코딩된 PCM 샘플 수에 계속 적용한다. 따라서 원본 녹음 길이가 상한과
+거의 일치하는 ADTS는 앞 패딩과 끝 채움 때문에 거절될 수 있다. 인코더별로 이미 확인한
+raw data block 수를 합성 fixture의 테스트 기대값으로 두고, M4A와 WebM의 길이 허용 오차는
+0.06초를 유지한다.
+
 ### 보안 갱신
 
 FFmpeg [보안 공지](https://ffmpeg.org/security.html)와 [릴리스 안내](https://ffmpeg.org/download.html)를
