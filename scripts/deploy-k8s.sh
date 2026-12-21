@@ -45,11 +45,30 @@ render_manifest() {
     -e "s|singruler-prod-audio|$AUDIO_BUCKET_NAME|g" \
     -e "s|WORKER_RAG_FAKE_PROVIDERS: 'false'|WORKER_RAG_FAKE_PROVIDERS: '$RAG_FAKE_PROVIDERS'|g" \
     -e "s|WORKER_RAG_FAKE_PROVIDERS: \"false\"|WORKER_RAG_FAKE_PROVIDERS: \"$RAG_FAKE_PROVIDERS\"|g" \
-    -e "s|PROJECT_ID|$GCP_PROJECT_ID|g"
+    -e "s|@PROJECT_ID\.iam\.gserviceaccount\.com|@$GCP_PROJECT_ID.iam.gserviceaccount.com|g" \
+    -e "s|/PROJECT_ID/|/$GCP_PROJECT_ID/|g" \
+    -e "s|: PROJECT_ID\$|: $GCP_PROJECT_ID|g"
+}
+
+# PROJECT_ID is a substring of the GCS_PROJECT_ID key name, so every substitution
+# above is anchored to a value position. This guards against an unanchored rule
+# silently renaming a key (GCS_PROJECT_ID -> GCS_<project>) and leaving the
+# variable unset in the pod.
+assert_rendered() {
+  if printf '%s\n' "$1" | grep -nE 'CHANGE_ME|/PROJECT_ID/|@PROJECT_ID\.|: PROJECT_ID$' >&2; then
+    echo "unrendered placeholder remains in $2" >&2
+    exit 1
+  fi
+}
+
+apply_rendered() {
+  rendered="$(render_manifest)"
+  assert_rendered "$rendered" "$1"
+  printf '%s\n' "$rendered" | kubectl apply -f -
 }
 
 apply_kustomization() {
-  kubectl kustomize "$1" | render_manifest | kubectl apply -f -
+  kubectl kustomize "$1" | apply_rendered "$1"
 }
 
 kubectl apply -f "$K8S_ROOT/namespace.yaml"
@@ -73,7 +92,7 @@ kubectl rollout status statefulset/postgres -n "$NAMESPACE" --timeout=180s
 kubectl rollout status deployment/redis-queue -n "$NAMESPACE" --timeout=120s
 kubectl rollout status deployment/redis-session -n "$NAMESPACE" --timeout=120s
 
-render_manifest <"$K8S_ROOT/api/configmap.yaml" | kubectl apply -f -
+apply_rendered "api/configmap.yaml" <"$K8S_ROOT/api/configmap.yaml"
 kubectl delete job db-migrate -n "$NAMESPACE" --ignore-not-found
 apply_kustomization "$K8S_ROOT/migrate"
 kubectl wait --for=condition=complete job/db-migrate -n "$NAMESPACE" --timeout=180s
