@@ -76,6 +76,29 @@ def test_similarity_gate_skips_generation_and_stores_no_evidence() -> None:
     assert store.no_evidence_count == 1
 
 
+def test_non_finite_similarity_falls_to_no_evidence_instead_of_passing_the_gate() -> None:
+    # pgvector returns NaN for a zero-norm vector; `NaN < threshold` is False,
+    # so a naive comparison would let the LLM run on unranked chunks.
+    store = MemoryFeedbackStore(
+        vector_candidates=[candidate("chunk-a", vector_similarity=float("nan"))],
+        trgm_candidates=[],
+    )
+    generation = FakeGeneration()
+
+    result = generate_feedback(
+        config(),
+        "session-id",
+        embedding_port=FakeEmbedding(),
+        generation_port=generation,
+        store=store,
+        user_id="user-id",
+    )
+
+    assert result.status == "no_evidence"
+    assert generation.calls == 0
+    assert store.no_evidence_count == 1
+
+
 def test_citation_gate_downgrades_hallucinated_chunk_ids() -> None:
     store = MemoryFeedbackStore(
         vector_candidates=[candidate("retrieved", vector_similarity=0.9)],

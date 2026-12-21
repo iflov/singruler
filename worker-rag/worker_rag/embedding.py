@@ -78,5 +78,18 @@ def _hash_embedding(text: str, dim: int) -> list[float]:
 
     norm = math.sqrt(sum(value * value for value in vector))
     if norm == 0:
-        return vector
+        # Text with no token (a bare "---" rule, a symbol-only heading, a script
+        # the token pattern does not cover) would otherwise yield a zero vector.
+        # pgvector's cosine distance against a zero-norm vector is NaN, and
+        # `NaN < threshold` is False, so the "no evidence -> skip the LLM" gate
+        # in pipeline.generate_feedback would be bypassed. Fall back to a
+        # deterministic unit vector derived from the whole text.
+        return _fallback_unit_vector(text, dim)
     return [value / norm for value in vector]
+
+
+def _fallback_unit_vector(text: str, dim: int) -> list[float]:
+    digest = hashlib.sha256(text.strip().lower().encode("utf-8")).digest()
+    vector = [0.0] * dim
+    vector[int.from_bytes(digest[:4], byteorder="big") % dim] = 1.0
+    return vector

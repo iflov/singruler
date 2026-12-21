@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Protocol, Sequence
 
@@ -30,10 +31,12 @@ def hybrid_search(
         rrf_k=config.rrf_k,
         top_k=config.top_k,
     )
+    # A non-finite similarity must not reach the caller's threshold check:
+    # `NaN < threshold` is False, which would pass the no-evidence gate.
     vector_scores = [
         candidate.vector_similarity
         for candidate in vector_candidates
-        if candidate.vector_similarity is not None
+        if candidate.vector_similarity is not None and math.isfinite(candidate.vector_similarity)
     ]
     return SearchResult(
         chunks=ranked,

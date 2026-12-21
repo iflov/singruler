@@ -76,6 +76,13 @@ def test_chunk_markdown_prefers_headings_and_stays_deterministic() -> None:
     assert chunks[-1].endswith("short")
 
 
+def test_chunk_markdown_drops_blocks_without_a_retrievable_token() -> None:
+    chunks = _chunk_markdown("# One\n\n---\n\n***\n\n## Two\n\nreal content")
+
+    assert all(chunk.strip(" -*\n") != "" for chunk in chunks)
+    assert any("real content" in chunk for chunk in chunks)
+
+
 @dataclass
 class StoredDocument:
     id: str

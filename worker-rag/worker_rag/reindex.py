@@ -7,7 +7,7 @@ from typing import Protocol
 
 from .config import WorkerConfig
 from .db import ChunkWrite, DocumentRecord, PostgresRagStore
-from .embedding import EmbeddingPort, build_embedding_port, ensure_embedding_dim
+from .embedding import TOKEN_PATTERN, EmbeddingPort, build_embedding_port, ensure_embedding_dim
 from .models import ReindexReport
 
 CHUNK_TARGET_CHARS = 1600
@@ -128,7 +128,9 @@ def _chunk_markdown(content: str) -> list[str]:
             current = current[CHUNK_TARGET_CHARS - CHUNK_OVERLAP_CHARS :].lstrip()
     if current:
         chunks.append(current)
-    return chunks
+    # A chunk with no token (a bare "---" rule, a symbol-only line) carries
+    # nothing retrievable and only adds noise to the index.
+    return [chunk for chunk in chunks if TOKEN_PATTERN.search(chunk) is not None]
 
 
 def _extract_title(content: str, source_path: str) -> str:

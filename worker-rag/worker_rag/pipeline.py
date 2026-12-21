@@ -92,7 +92,9 @@ def generate_feedback(
         query_text=query_text,
     )
 
-    if search_result.max_cosine_similarity < config.similarity_threshold:
+    # Written as `not (>=)` so a non-finite similarity falls to no-evidence
+    # instead of passing the gate the way `NaN < threshold` would.
+    if not search_result.max_cosine_similarity >= config.similarity_threshold:
         return resolved_store.store_no_evidence(
             session_id,
             flags_hash=flags_hash,
