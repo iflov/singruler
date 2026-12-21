@@ -71,3 +71,18 @@ class ProcessorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_libsndfile_formats_keep_original_analysis_without_ffmpeg(monkeypatch):
+    import soundfile as sf
+
+    # A supported WAV or FLAC must work even with no FFmpeg on PATH.
+    monkeypatch.setenv("PATH", "")
+    t = np.arange(int(SAMPLE_RATE * DURATION_S)) / SAMPLE_RATE
+    samples = 0.5 * np.sin(2 * math.pi * 440 * t)
+    wav = wav_bytes(samples)
+    pcm, sample_rate = sf.read(io.BytesIO(wav), dtype="int16")
+    flac = io.BytesIO()
+    sf.write(flac, pcm, sample_rate, format="FLAC", subtype="PCM_16")
+
+    assert analyze_audio_bytes(flac.getvalue()) == analyze_audio_bytes(wav)

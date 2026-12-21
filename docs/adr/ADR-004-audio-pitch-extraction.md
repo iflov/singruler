@@ -40,3 +40,72 @@ pYIN을 고른 이유(재판단된 근거):
 ## 한 줄 요약 (면접용)
 
 > "초기엔 1GB 메모리 제약 때문에 pYIN을 골랐지만, 배포가 GKE(8GB Spot 워커)로 바뀌며 그 제약이 사라졌다. 그래서 실제 장단점으로 재판단했고 — Spot 워커의 잦은 재기동엔 가벼운 pYIN의 빠른 기동이 유리하고, 추세 분석엔 정확도보다 측정 일관성이 중요해 pYIN을 유지했다. 다만 피치 추출을 인터페이스로 감싸고, 재현성·합성 신호 정확도라는 명시적 교체 트리거를 정해 무너지면 CREPE로 전환하게 설계했다."
+
+## 휴대폰 녹음 디코딩 (2026-12-21, SR-3/SR-6)
+
+웹과 API가 받는 M4A(AAC), ADTS AAC, WebM(Opus)은 libsndfile이 열지 못해 분석이
+`Format not recognised`로 실패했다. 디코딩 책임을 워커에 유지하고 libsndfile이 열 수 있는
+형식의 기존 샘플, 분석 경로와 지표를 유지한다.
+
+PyAV wheel을 조사한 결과 GPL v2 코덱인 libx264와 libx265를 포함했다. PyAV와 FFmpeg를
+모두 직접 빌드하는 비용을 피하고, FFmpeg 실행 파일만 LGPL 구성으로 직접 빌드해
+subprocess로 호출한다. 조사 원문은 `~/worklog/evidence/SingRuler/SRT-2/license-check-r1/`에 있다.
+
+### 빌드와 라이선스
+
+- 버전은 FFmpeg 9.1, 공식 소스는 `https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz`다.
+  SHA-256은 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`이다.
+  공식 릴리스 키 지문 `FCF986EA15E6E293A5644F10B4322F04D67658D8`로 서명을 확인했다.
+  Dockerfile은 다운로드한 소스 해시가 일치해야 압축을 풀고 빌드를 시작한다.
+- `--disable-autodetect --disable-everything --disable-network --disable-gpl --disable-nonfree`로
+  구성하고 `mov,aac,matroska` demuxer와 내장 `aac,opus` decoder/parser, `fd,pipe` protocol,
+  `pcm_f32le` encoder와 muxer(실행 시 `-f f32le`), `aresample,aformat,anull` filter를 활성화한다.
+  의존 필터는 FFmpeg configure가 결정한다. 정확한 전체 옵션은 `worker-audio/Dockerfile`과
+  빌드한 이미지의 `ffmpeg -version`을 확인한다. 외부 코덱 라이브러리는 설치·활성화하지 않는다.
+- FFmpeg 공식 [라이선스 안내](https://ffmpeg.org/legal.html)는 기본 LGPL 2.1 이상 및
+  선택적 GPL 구성요소를 설명한다. 워커는 독립 실행 파일을 호출하며 FFmpeg 라이브러리를
+  Python 프로세스에 링크하지 않는다. 컴파일러와 빌드 소스는 별도 단계에 두고 최종 이미지에
+  실행 파일과 LGPL 라이선스 사본을 복사한다.
+- 이미지를 제3자에게 배포하기 전에는 LGPL 라이선스와 저작권 고지, 배포 바이너리에 정확히
+  대응하는 FFmpeg 전체 소스 및 수정 사항, 빌드 명령을 함께 제공하는 방법을 확인한다.
+  재배포 및 수정본에 관한 권리를 보존하고 관련 약관, 소스 제공 위치와 기간, 해당 지역의
+  코덱 특허 사항도 배포 시점에 검토한다. 공식 [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)과
+  FFmpeg의 라이선스 체크리스트를 근거로 삼는다.
+
+### 입력과 자원 제한
+
+업로드는 신뢰할 수 없는 입력이다. FFmpeg 입력은 임시 파일의 열린 stdin 파일 디스크립터
+(`fd:`)만 허용하고 shell을 사용하지 않는다. `fd:`는 M4A의 seek를 지원하며 URL에
+다른 파일 디스크립터 번호를 넣을 수 없다. 파일 경로 및 네트워크 프로토콜은 빌드에서
+제외하고 실행 시에도 입력 protocol, format, codec allowlist를 적용한다. MOV 외부 트랙
+참조 허용 옵션은 기본값(비활성화)을 사용한다. stdout은 48 kHz mono float32 PCM이다.
+
+기본 최대 길이 600초이면 `600 × 48,000 × 4 = 115,200,000`바이트까지만 읽는다.
+메타데이터가 실제보다 짧더라도 PCM 상한을 한 바이트 넘는 즉시 프로세스를 종료한다.
+30초의 단일 monotonic deadline은 stdout 읽기와 프로세스 종료 모두에 적용하고 어떤
+실패에서도 자식 프로세스를 회수하며 임시 파일을 닫는다. 지원되는 소리는 기존 pYIN
+추출기로 전달하며 `analyzer_version`은 유지한다.
+
+### ADTS AAC 길이의 한계 (2026-12-21, SR-12)
+
+ADTS에는 인코더의 앞 패딩(priming)과 마지막 AAC 블록을 채우는 끝 샘플 수를 기록할
+필드가 없다. AAC-LC는 raw data block당 1024샘플을 디코딩하므로 길이는 파일의 raw data
+block 수를 기준으로 산출한다. Apple의 AAC-LC 인코더에서 앞 패딩 2112샘플과 끝 채움
+최대 1023샘플이 더해지면 원본보다 `(2112 + 1023) / 샘플률`초 길 수 있다.
+44.1 kHz에서는 약 0.071초, 48 kHz에서는 약 0.065초이며 샘플률이 낮을수록 비례해 커진다.
+다른 인코더는 앞 패딩이 다를 수 있다. [Apple의 AAC 인코딩 배경 문서](https://developer.apple.com/documentation/quicktime-file-format/background_aac_encoding)와
+Main CT 실측 `~/worklog/evidence/SingRuler/SRT-2/mainct-rerun-2bc51b0/`를 근거로 한다.
+
+길이 상한은 실제 디코딩된 PCM 샘플 수에 계속 적용한다. 따라서 원본 녹음 길이가 상한과
+거의 일치하는 ADTS는 앞 패딩과 끝 채움 때문에 거절될 수 있다. 인코더별로 이미 확인한
+raw data block 수를 합성 fixture의 테스트 기대값으로 두고, M4A와 WebM의 길이 허용 오차는
+0.06초를 유지한다.
+
+### 보안 갱신
+
+FFmpeg [보안 공지](https://ffmpeg.org/security.html)와 [릴리스 안내](https://ffmpeg.org/download.html)를
+확인해 해당 버전의 파서·demuxer·decoder 수정이 나오면 출시 소스와 서명을 다시 확인하고
+Dockerfile의 버전과 SHA-256을 함께 올린다. AMD64 이미지를 새로 빌드하고 `ffmpeg -version`,
+`ffmpeg -L`, `ldd` 및 형식/코덱 목록으로 구성과 링크를 확인한다. 합성 WAV 대비 피치·길이,
+초과 길이, 손상 입력, 외부 참조 및 timeout 회수 테스트를 다시 통과시킨다. 새 소스와
+빌드 명령 및 라이선스 고지는 배포 바이너리와 같은 버전으로 유지한다.
