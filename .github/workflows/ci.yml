@@ -18,9 +18,15 @@ jobs:
         with:
           node-version: 24
           cache: yarn
-          cache-dependency-path: yarn.lock
+          cache-dependency-path: |
+            yarn.lock
+            apps/web/yarn.lock
       - run: corepack enable
       - run: corepack yarn install --frozen-lockfile
+      # eslint.config.mjs type-checks apps/web/**/*.{ts,tsx} with projectService,
+      # so the web workspace deps must exist before `yarn lint` runs at the root.
+      - run: corepack yarn install --frozen-lockfile
+        working-directory: apps/web
       - run: corepack yarn lint
       - run: corepack yarn typecheck
       - run: corepack yarn test
