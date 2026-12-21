@@ -76,6 +76,7 @@ describe('validationSchema', () => {
       expect(value.STORAGE_ENDPOINT).toBe('');
       expect(value.STORAGE_PUBLIC_ENDPOINT).toBe('');
       expect(value.SIGNED_URL_TTL_SEC).toBe(900);
+      expect(value.STREAM_MAXLEN).toBeUndefined();
       expect(value.ANALYSIS_STREAM).toBe('analysis:jobs');
       expect(value.ANALYSIS_GROUP).toBe('audio-workers');
       expect(value.FEEDBACK_STREAM).toBe('feedback:jobs');

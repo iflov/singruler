@@ -1,0 +1,28 @@
+rule_files:
+  - ../rules/queue-alert.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'app_streams_queue_length{stream="analysis:jobs"}'
+        values: '2+0x30 0'
+      - series: 'app_streams_queue_length{stream="feedback:jobs"}'
+        values: '0+0x31'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: StreamsQueueBacklog
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: StreamsQueueBacklog
+        exp_alerts:
+          - exp_labels:
+              stream: analysis:jobs
+              severity: warning
+            exp_annotations:
+              summary: Redis Streams queue has a sustained backlog
+              description: 'Stream analysis:jobs has contained jobs for at least 30 minutes.'
+      - eval_time: 31m
+        alertname: StreamsQueueBacklog
+        exp_alerts: []

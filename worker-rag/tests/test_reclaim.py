@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from functools import partial
 from typing import Mapping
+import multiprocessing
+import os
+from uuid import uuid4
 
 import pytest
+from redis import Redis
 
-from worker_rag.__main__ import ensure_consumer_group, process_pending
+from worker_rag.__main__ import ensure_consumer_group, process_message, process_pending
 from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +54,8 @@ class FakeRedis:
         self.messages = messages or []
         self.delivery_count = delivery_count
         self.acked: list[tuple[str, str, str]] = []
+        self.deleted: list[tuple[str, str]] = []
+        self.transactions: list[list[tuple[str, ...]]] = []
         self.dlq_entries: list[tuple[str, dict[str, str]]] = []
 
     def xautoclaim(
@@ -85,6 +93,37 @@ class FakeRedis:
     def xack(self, stream: str, group: str, message_id: str) -> int:
         self.acked.append((stream, group, message_id))
         return 1
+
+    def pipeline(self, transaction: bool = True) -> FakePipeline:
+        assert transaction
+        return FakePipeline(self)
+
+
+class FakePipeline:
+    def __init__(self, redis: FakeRedis) -> None:
+        self.redis = redis
+        self.commands: list[tuple[str, ...]] = []
+
+    def __enter__(self) -> FakePipeline:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        pass
+
+    def xack(self, stream: str, group: str, message_id: str) -> None:
+        self.commands.append(("xack", stream, group, message_id))
+
+    def xdel(self, stream: str, message_id: str) -> None:
+        self.commands.append(("xdel", stream, message_id))
+
+    def execute(self) -> list[int]:
+        self.redis.transactions.append(self.commands)
+        for command in self.commands:
+            if command[0] == "xack":
+                self.redis.acked.append((command[1], command[2], command[3]))
+            elif command[0] == "xdel":
+                self.redis.deleted.append((command[1], command[2]))
+        return [1] * len(self.commands)
 
 
 class FakeGroupRedis:
@@ -127,6 +166,7 @@ def test_process_pending_reprocesses_reclaimed_messages(monkeypatch: pytest.Monk
     ]
     assert redis.dlq_entries == []
     assert redis.acked == []
+    assert redis.deleted == []
 
 
 def test_process_pending_moves_exhausted_messages_to_dlq(
@@ -145,6 +185,11 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
     assert process_pending(redis, make_config(max_retries=3)) == 1
     assert processed == []
     assert redis.acked == [("feedback:jobs", "rag-workers", "1782379900000-1")]
+    assert redis.deleted == [("feedback:jobs", "1782379900000-1")]
+    assert redis.transactions == [[
+        ("xack", "feedback:jobs", "rag-workers", "1782379900000-1"),
+        ("xdel", "feedback:jobs", "1782379900000-1"),
+    ]]
     assert redis.dlq_entries == [
         (
             "feedback:dlq",
@@ -172,6 +217,7 @@ def test_process_pending_ignores_empty_reclaim_result(
     assert process_pending(redis, make_config()) == 0
     assert redis.dlq_entries == []
     assert redis.acked == []
+    assert redis.deleted == []
 
 
 def test_main_reclaims_pending_before_blocking_read() -> None:
@@ -180,3 +226,156 @@ def test_main_reclaims_pending_before_blocking_read() -> None:
     assert source.index("reclaimed_count = process_pending(redis_client, config)") < source.index(
         "messages = redis_client.xreadgroup("
     )
+
+
+@pytest.fixture
+def queued_redis():
+    redis_url = os.getenv("REDIS_TEST_URL")
+    if not redis_url:
+        pytest.skip("REDIS_TEST_URL is required for real Redis tests")
+    client = Redis.from_url(redis_url, decode_responses=True)
+    prefix = f"srt1-rag:{uuid4()}"
+    config = replace(
+        make_config(),
+        redis_url=redis_url,
+        stream=f"{prefix}:jobs",
+        dlq_stream=f"{prefix}:dlq",
+        xautoclaim_min_idle_ms=0,
+        worker_once=False,
+    )
+    ensure_consumer_group(client, config)
+    try:
+        yield client, config
+    finally:
+        client.delete(config.stream, config.dlq_stream)
+        client.close()
+
+
+def enqueue_and_read(client, config, *, user_id="user-id"):
+    fields = {"type": "feedback", "sessionId": "session-id", "userId": user_id}
+    job_id = client.xadd(config.stream, fields)
+    result = client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+    assert result == [[config.stream, [(job_id, fields)]]]
+    return job_id, fields
+
+
+def stub_feedback(monkeypatch, *, cached=False):
+    from test_pipeline import MemoryFeedbackStore, candidate
+    from worker_rag.embedding import FakeEmbedding
+    from worker_rag.generation import FakeGeneration
+    from worker_rag.models import FeedbackResult
+    from worker_rag.pipeline import generate_feedback, hash_flags
+
+    store = MemoryFeedbackStore(
+        vector_candidates=[candidate("a", vector_similarity=0.9)],
+        trgm_candidates=[],
+    )
+    if cached:
+        store.cached = FeedbackResult(
+            "cached-id", "session-id", "cached", GENERATION_MODEL,
+            "grounded", hash_flags(store.flags), ["a"],
+        )
+    generation = FakeGeneration(cited_chunk_ids=["a"])
+    monkeypatch.setattr(
+        "worker_rag.__main__.generate_feedback",
+        partial(generate_feedback, store=store, embedding_port=FakeEmbedding(), generation_port=generation),
+    )
+    return generation
+
+
+@pytest.mark.parametrize("outcome", ["grounded", "cached", "rejected"])
+def test_terminal_feedback_job_disappears_from_stream_and_pending(queued_redis, monkeypatch, outcome):
+    client, config = queued_redis
+    user_id = "wrong-user" if outcome == "rejected" else "user-id"
+    job_id, fields = enqueue_and_read(client, config, user_id=user_id)
+    generation = stub_feedback(monkeypatch, cached=outcome == "cached")
+
+    process_message(client, config, job_id, fields)
+
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert generation.calls == (1 if outcome == "grounded" else 0)
+
+
+def test_reindex_job_disappears_from_stream_and_pending(queued_redis, monkeypatch):
+    from worker_rag.models import ReindexReport
+
+    client, config = queued_redis
+    fields = {"type": "reindex", "userId": "u-1"}
+    job_id = client.xadd(config.stream, fields)
+    client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+    monkeypatch.setattr("worker_rag.__main__.run_reindex", lambda *_: ReindexReport(1, 1, 1, 1, 0))
+
+    process_message(client, config, job_id, fields)
+
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+
+
+def test_exhausted_feedback_job_moves_to_dlq_and_disappears(queued_redis):
+    client, config = queued_redis
+    config = replace(config, max_retries=1, consumer="worker-2")
+    job_id, fields = enqueue_and_read(client, replace(config, consumer="worker-1"))
+
+    assert process_pending(client, config) == 1
+
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert [entry for _, entry in client.xrange(config.dlq_stream)] == [
+        {
+            **fields,
+            "deliveryCount": "2",
+            "failedReason": "max_retries_exceeded",
+            "originalMessageId": job_id,
+        }
+    ]
+
+
+def test_failed_feedback_job_stays_pending_and_is_reclaimed(queued_redis, monkeypatch):
+    client, config = queued_redis
+    job_id, fields = enqueue_and_read(client, config)
+
+    def unavailable(*_, **__):
+        raise IOError("provider unavailable")
+
+    monkeypatch.setattr("worker_rag.__main__.generate_feedback", unavailable)
+    process_message(client, config, job_id, fields)
+
+    assert client.xrange(config.stream, job_id, job_id) == [(job_id, fields)]
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+
+    stub_feedback(monkeypatch)
+    assert process_pending(client, replace(config, consumer="worker-2")) == 1
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+
+
+def crash_rag_worker(config):
+    from worker_rag import __main__ as worker
+
+    worker.generate_feedback = lambda *_, **__: os._exit(23)
+    client = Redis.from_url(config.redis_url, decode_responses=True)
+    messages = client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+    job_id, fields = messages[0][1][0]
+    worker.process_message(client, config, job_id, fields)
+
+
+def test_rag_worker_exit_during_processing_leaves_job_reclaimable(queued_redis, monkeypatch):
+    client, config = queued_redis
+    fields = {"type": "feedback", "sessionId": "session-id", "userId": "user-id"}
+    job_id = client.xadd(config.stream, fields)
+    child = multiprocessing.get_context("spawn").Process(target=crash_rag_worker, args=(config,))
+    child.start()
+    child.join(timeout=30)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("worker did not exit")
+    assert child.exitcode == 23
+    assert client.xrange(config.stream, job_id, job_id) == [(job_id, fields)]
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+
+    stub_feedback(monkeypatch)
+    assert process_pending(client, replace(config, consumer="worker-2")) == 1
+    assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0

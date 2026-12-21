@@ -11,6 +11,7 @@ data:
 
     rule_files:
       - backup-alert.yaml
+      - queue-alert.yaml
 
     scrape_configs:
       - job_name: api
@@ -45,3 +46,15 @@ data:
             annotations:
               summary: SingRuler pg-backup CronJob failed
               description: The pg-backup CronJob produced a failed Kubernetes Job in the last 30 minutes.
+  queue-alert.yaml: |
+    groups:
+      - name: singruler-queue
+        rules:
+          - alert: StreamsQueueBacklog
+            expr: app_streams_queue_length > 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: Redis Streams queue has a sustained backlog
+              description: 'Stream {{ $labels.stream }} has contained jobs for at least 30 minutes.'
