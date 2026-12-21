@@ -9,10 +9,12 @@ const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   enqueueFeedback: vi.fn(),
   getFeedback: vi.fn(),
+  replace: vi.fn(),
   uploadAudioFile: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: mocks.replace }),
   useSearchParams: () => new URLSearchParams('id=session-1'),
 }));
 
@@ -126,7 +128,7 @@ describe('SessionsClient', () => {
 
     fireEvent.click(button);
     await act(async () => Promise.resolve());
-    expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1');
+    expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', false);
     await act(() => {
       vi.advanceTimersByTime(120_000);
       return Promise.resolve();
@@ -134,5 +136,51 @@ describe('SessionsClient', () => {
 
     expect(screen.getByText(/생성 시간이 초과/)).toBeVisible();
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+  });
+
+  it('forces regeneration when the session already has grounded feedback', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SessionsClient />
+      </QueryClientProvider>,
+    );
+    await screen.findByText('호흡 압력을 먼저 안정화하세요.');
+
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+
+    // Without force the RAG worker returns the cached row for an unchanged
+    // flags hash, so the button would silently produce the same body.
+    await waitFor(() => expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', true));
+  });
+
+  it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
+    const uploaded: SessionResponse = {
+      ...analyzedSession,
+      id: 'session-2',
+      metric: null,
+      originalFilename: 'new-take.wav',
+      status: 'uploaded',
+      weaknessFlags: [],
+    };
+    mocks.uploadAudioFile.mockResolvedValue(uploaded);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SessionsClient />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole('button', { name: '피드백 생성' });
+
+    const input = document.querySelector('input[name="audio"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', {
+      value: [new File(['a'], 'new-take.wav', { type: 'audio/wav' })],
+    });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+
+    // useSearchParams still reports id=session-1 here, exactly the case where
+    // the URL param used to hide the new upload's progress.
+    await waitFor(() => expect(screen.getByText('분석 중입니다.', { exact: false })).toBeVisible());
+    expect(mocks.replace).toHaveBeenCalledWith('/sessions?id=session-2');
   });
 });

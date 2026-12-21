@@ -7,7 +7,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { type FormEvent, useEffect, useState } from 'react';
 
 import { apiFetch } from '../../lib/api';
@@ -43,6 +43,7 @@ const METRIC_ROWS: Array<{
 const FEEDBACK_TIMEOUT_MS = 120_000;
 
 export function SessionsClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const selectedFromUrl = searchParams.get('id');
@@ -56,7 +57,11 @@ export function SessionsClient() {
   } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [queueingFeedback, setQueueingFeedback] = useState(false);
-  const selectedId = selectedFromUrl ?? uploadedSessionId;
+  // A fresh upload outranks the URL: every list entry is a `?id=` link, so once
+  // the user has opened any session the param would otherwise pin the detail
+  // pane to the old one and hide the new upload's analysis progress. Clicking a
+  // list entry clears the upload selection and hands control back to the URL.
+  const selectedId = uploadedSessionId ?? selectedFromUrl;
 
   const sessionsQuery = useInfiniteQuery<
     SessionPageResponse,
@@ -99,20 +104,14 @@ export function SessionsClient() {
       return;
     }
 
-    const remaining = Math.max(
-      0,
-      FEEDBACK_TIMEOUT_MS - (Date.now() - queuedFeedback.requestedAt),
-    );
+    const remaining = Math.max(0, FEEDBACK_TIMEOUT_MS - (Date.now() - queuedFeedback.requestedAt));
+    // Both setters run from the timer callback rather than from inside a state
+    // updater: updaters must stay pure, and StrictMode invokes them twice.
     const timer = window.setTimeout(() => {
-      setQueuedFeedback((current) => {
-        if (current?.sessionId !== queuedFeedback.sessionId) {
-          return current;
-        }
-        if (selected?.id === current.sessionId) {
-          setFeedbackError('피드백 생성 시간이 초과되었습니다. 다시 요청해 주세요.');
-        }
-        return null;
-      });
+      if (selected?.id === queuedFeedback.sessionId) {
+        setFeedbackError('피드백 생성 시간이 초과되었습니다. 다시 요청해 주세요.');
+      }
+      setQueuedFeedback(null);
     }, remaining);
 
     return () => window.clearTimeout(timer);
@@ -159,6 +158,8 @@ export function SessionsClient() {
         },
       );
       setUploadedSessionId(session.id);
+      // Keep the URL shareable and consistent with what the detail pane shows.
+      router.replace(`/sessions?id=${session.id}`);
       form.reset();
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : '음원 업로드에 실패했습니다.');
@@ -175,7 +176,10 @@ export function SessionsClient() {
     setFeedbackError(null);
     setQueueingFeedback(true);
     try {
-      await enqueueFeedback(selected.id);
+      // Without force the RAG worker returns the cached grounded feedback for an
+      // unchanged flags hash, so re-requesting an existing result is a no-op.
+      const force = feedbackQuery.data !== undefined && feedbackQuery.data !== null;
+      await enqueueFeedback(selected.id, force);
       queryClient.setQueryData<FeedbackResponse | null>(['feedback', selected.id], null);
       setQueuedFeedback({ requestedAt: Date.now(), sessionId: selected.id });
       await queryClient.invalidateQueries({ queryKey: ['feedback', selected.id] });
@@ -223,7 +227,10 @@ export function SessionsClient() {
               <ul className="sessionList">
                 {sessions.map((session) => (
                   <li key={session.id}>
-                    <Link href={`/sessions?id=${session.id}`}>
+                    <Link
+                      href={`/sessions?id=${session.id}`}
+                      onClick={() => setUploadedSessionId(null)}
+                    >
                       <strong>{session.originalFilename ?? '이름 없는 녹음'}</strong>
                       <span className={`statusBadge status-${session.status}`}>
                         {session.status}

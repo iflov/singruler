@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { shouldPollSessions, uploadAudioFile } from './sessions';
+import { enqueueFeedback, shouldPollSessions, uploadAudioFile } from './sessions';
 import type { SessionResponse } from './types';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -134,6 +134,23 @@ describe('session flow helpers', () => {
       '오디오 파일만',
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends force only when regenerating existing feedback', async () => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse({ code: 202, data: { queued: true }, message: 'ok' })),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await enqueueFeedback('session-1');
+    await enqueueFeedback('session-1', true);
+
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ force: false }));
+    // Without force the worker returns the cached row for an unchanged flags hash.
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ force: true }));
   });
 
   it('rejects empty and oversized audio before requesting a signed URL', async () => {

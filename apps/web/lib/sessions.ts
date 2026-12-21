@@ -92,9 +92,14 @@ export function getFeedback(sessionId: string): Promise<FeedbackResponse | null>
   return apiFetch<FeedbackResponse | null>(`/v1/sessions/${sessionId}/feedback`);
 }
 
-export function enqueueFeedback(sessionId: string): Promise<FeedbackQueuedResponse> {
+/**
+ * `force` has to be true to regenerate: the RAG pipeline returns the cached
+ * grounded feedback whenever the session's flags hash is unchanged, so a
+ * non-forced request writes nothing and the user sees the same body again.
+ */
+export function enqueueFeedback(sessionId: string, force = false): Promise<FeedbackQueuedResponse> {
   return apiFetch<FeedbackQueuedResponse>(`/v1/sessions/${sessionId}/feedback`, {
-    body: JSON.stringify({ force: false }),
+    body: JSON.stringify({ force }),
     headers: { 'content-type': 'application/json' },
     method: 'POST',
   });
