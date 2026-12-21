@@ -72,11 +72,40 @@ jobs:
         env:
           PYTHONPATH: worker-rag
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: yarn.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: worker-audio/requirements.txt
+      - run: corepack enable
+      - run: corepack yarn install --frozen-lockfile
+      # The upload test spawns the real audio worker with python3.
+      - run: python -m pip install -r worker-audio/requirements.txt
+      # Only the backing services: the worker-audio container would compete with
+      # the worker the test spawns.
+      - run: docker compose up -d --wait postgres redis redis-session fake-gcs-server
+      # fake-gcs-server has no healthcheck, so --wait only proves it started.
+      - run: curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors http://localhost:4443/storage/v1/b?project=singruler-test
+      - run: corepack yarn test:e2e
+      - if: failure()
+        run: docker compose logs --no-color postgres redis redis-session fake-gcs-server
+
   images:
     needs:
       - api
       - web
       - workers
+      - e2e
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
