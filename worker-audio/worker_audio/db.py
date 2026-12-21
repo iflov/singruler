@@ -124,7 +124,13 @@ def save_weakness_flags(
 
 def mark_failed(config: WorkerConfig, session_id: str) -> None:
     with psycopg.connect(config.pg_dsn) as conn:
+        # A duplicate delivery that exhausts its retries must not roll a session
+        # that already produced metrics back to 'failed'.
         conn.execute(
-            "UPDATE sessions SET status = 'failed', updated_at = now() WHERE id = %s",
+            """
+            UPDATE sessions
+            SET status = 'failed', updated_at = now()
+            WHERE id = %s AND status <> 'analyzed'
+            """,
             (session_id,),
         )

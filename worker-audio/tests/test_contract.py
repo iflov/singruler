@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from worker_audio.config import ANALYZER_VERSION
-from worker_audio.db import save_metrics_and_flags
+from worker_audio.db import mark_failed, save_metrics_and_flags
 from worker_audio.processor import AudioMetrics, PITCH_METRIC_DB_COLUMNS
 from worker_audio.rules import WeaknessFlag
 
@@ -207,3 +207,20 @@ class RecordingConnection:
 
     def execute(self, sql: str, params: tuple[object, ...] | None = None) -> None:
         self.statements.append((sql, params))
+
+
+def test_mark_failed_never_overwrites_an_already_analyzed_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = RecordingConnection()
+    monkeypatch.setattr("worker_audio.db.psycopg.connect", lambda _dsn: recorder)
+    config = type("Config", (), {"pg_dsn": "postgresql://example"})()
+
+    mark_failed(config, "session-1")
+
+    sql, params = recorder.statements[0]
+    normalized = " ".join(sql.split())
+    # A duplicate outbox delivery that exhausts its retries must not roll a
+    # session that already produced metrics back to 'failed'.
+    assert "status <> 'analyzed'" in normalized
+    assert params == ("session-1",)
