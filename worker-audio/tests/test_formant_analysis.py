@@ -66,3 +66,13 @@ def test_silence_around_a_vowel_does_not_pollute_its_formants() -> None:
     assert estimate.f1_hz == pytest.approx(A_FORMANTS_HZ[0], rel=0.10)
     assert estimate.f2_hz == pytest.approx(A_FORMANTS_HZ[1], rel=0.10)
     assert 1.5 <= estimate.valid_duration_s <= 2.1
+
+
+@pytest.mark.parametrize("f0_hz", [110, 200, 350])
+def test_single_tone_noise_cannot_supply_a_formant_pair(f0_hz: float) -> None:
+    times_s = np.arange(2 * SAMPLE_RATE) / SAMPLE_RATE
+    tone = 0.5 * np.sin(2 * np.pi * f0_hz * times_s)
+    estimate = FormantAnalyzer().analyze(tone, SAMPLE_RATE)
+    assert estimate.status == "측정 불가", estimate
+    assert estimate.reason and "유효" in estimate.reason
+    assert estimate.f1_hz is None and estimate.f2_hz is None

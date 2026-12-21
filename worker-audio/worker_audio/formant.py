@@ -58,6 +58,13 @@ class LpcFormantExtractor:
             if rms[index] == 0:
                 continue
             weighted = emphasized[start : start + window_length] * window
+            # A nearly isolated tone cannot constrain two resonances. The
+            # five bins cover one Hamming-window main lobe (20 Hz per bin).
+            power = np.abs(np.fft.rfft(weighted)) ** 2
+            strongest = int(np.argmax(power))
+            dominant_power = np.sum(power[max(0, strongest - 2) : strongest + 3])
+            if dominant_power >= 0.95 * np.sum(power):
+                continue
             try:
                 coefficients = librosa.lpc(weighted, order=10)
                 roots = np.roots(coefficients)
