@@ -81,7 +81,7 @@ describeRedis('Streams queue metrics with Redis', () => {
     const started = performance.now();
     const failed = await metrics.render();
     const elapsed = performance.now() - started;
-    console.log(`Unresponsive Redis stream metrics scrape: ${elapsed.toFixed(0)} ms`);
+    process.stdout.write(`Unresponsive Redis stream metrics scrape: ${elapsed.toFixed(0)} ms\n`);
     expect(elapsed).toBeLessThan(10_000);
     expect(failed).not.toContain('test_streams_queue_length{');
     expect(failed).not.toContain('test_streams_queue_pending{');
