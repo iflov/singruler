@@ -66,3 +66,11 @@ data:
             annotations:
               summary: Redis Streams dead letter queue contains failed jobs
               description: 'Stream {{ $labels.stream }} has contained failed jobs for at least 5 minutes.'
+          - alert: StreamsQueueMetricsUnavailable
+            expr: app_streams_queue_collect_success == 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: Redis Streams queue metrics unavailable
+              description: 'Stream {{ $labels.stream }} metric collection has failed for at least 5 minutes.'

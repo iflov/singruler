@@ -64,4 +64,40 @@ describeRedis('Streams queue metrics with Redis', () => {
     expect(empty).toContain(`test_streams_dlq_length{stream="${analysisDlq}"} 0`);
     expect(empty).toContain(`test_streams_dlq_length{stream="${feedbackDlq}"} 0`);
   });
+
+  it('omits former values during an unresponsive Redis scrape and recovers', async () => {
+    const jobId = await client.xadd(analysis, '*', 'job', '4');
+    await client.xgroup('CREATE', analysis, 'audio-workers', '0');
+    await client.xreadgroup('GROUP', 'audio-workers', 'test-worker', 'STREAMS', analysis, '>');
+    await client.xadd(analysisDlq, '*', 'job', '5');
+    const healthy = await metrics.render();
+    expect(healthy).toContain(`test_streams_queue_length{stream="${analysis}"} 1`);
+    expect(healthy).toContain(
+      `test_streams_queue_pending{group="audio-workers",stream="${analysis}"} 1`,
+    );
+    expect(healthy).toContain(`test_streams_dlq_length{stream="${analysisDlq}"} 1`);
+
+    await client.call('CLIENT', 'PAUSE', '3500', 'ALL');
+    const started = performance.now();
+    const failed = await metrics.render();
+    const elapsed = performance.now() - started;
+    console.log(`Unresponsive Redis stream metrics scrape: ${elapsed.toFixed(0)} ms`);
+    expect(elapsed).toBeLessThan(10_000);
+    expect(failed).not.toContain('test_streams_queue_length{');
+    expect(failed).not.toContain('test_streams_queue_pending{');
+    expect(failed).not.toContain('test_streams_dlq_length{');
+    for (const stream of [analysis, feedback, analysisDlq, feedbackDlq]) {
+      expect(failed).toContain(`test_streams_queue_collect_success{stream="${stream}"} 0`);
+    }
+
+    await client.ping();
+    const recovered = await metrics.render();
+    expect(recovered).toContain(`test_streams_queue_length{stream="${analysis}"} 1`);
+    expect(recovered).toContain(`test_streams_dlq_length{stream="${analysisDlq}"} 1`);
+    for (const stream of [analysis, feedback, analysisDlq, feedbackDlq]) {
+      expect(recovered).toContain(`test_streams_queue_collect_success{stream="${stream}"} 1`);
+    }
+    await client.xack(analysis, 'audio-workers', jobId!);
+    await client.del(analysis, analysisDlq);
+  }, 20_000);
 });
