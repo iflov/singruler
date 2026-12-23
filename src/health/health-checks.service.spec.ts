@@ -78,6 +78,32 @@ describe('HealthChecksService', () => {
       });
     });
 
+    it('reports an unresponsive Redis as down within the scrape deadline', async () => {
+      jest.useFakeTimers();
+      try {
+        const { service, redis } = createMocks({ REDIS_ENABLED: 'true' });
+        let resolveRedis!: (value: { redis: { status: string } }) => void;
+        redis.isHealthy.mockReturnValue(
+          new Promise((resolve) => {
+            resolveRedis = resolve;
+          }),
+        );
+        const first = service.inspectIndicators();
+        await jest.advanceTimersByTimeAsync(3_000);
+        await expect(first).resolves.toMatchObject({ redis: 0, database: 1 });
+        const second = service.inspectIndicators();
+        await jest.advanceTimersByTimeAsync(3_000);
+        await expect(second).resolves.toMatchObject({ redis: 0 });
+        expect(redis.isHealthy).toHaveBeenCalledTimes(1);
+        resolveRedis({ redis: { status: 'up' } });
+        await jest.advanceTimersByTimeAsync(0);
+        redis.isHealthy.mockResolvedValue({ redis: { status: 'up' } });
+        await expect(service.inspectIndicators()).resolves.toMatchObject({ redis: 1 });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('returns 0 for a down indicator', async () => {
       const { service, db } = createMocks();
       db.pingCheck.mockResolvedValue({ database: { status: 'down' } });
