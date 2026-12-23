@@ -48,7 +48,9 @@ data:
   SIGNED_URL_TTL_SEC: '900'
   MAX_AUDIO_UPLOAD_BYTES: '52428800'
   ANALYSIS_STREAM: analysis:jobs
+  ANALYSIS_DLQ_STREAM: analysis:dlq
   ANALYSIS_GROUP: audio-workers
   FEEDBACK_STREAM: feedback:jobs
+  FEEDBACK_DLQ_STREAM: feedback:dlq
   FEEDBACK_GROUP: rag-workers
   RAG_ADMIN_EMAILS: ''

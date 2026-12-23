@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   DiskHealthIndicator,
   type HealthIndicatorFunction,
+  type HealthIndicatorResult,
   MemoryHealthIndicator,
   TypeOrmHealthIndicator,
 } from '@nestjs/terminus';
@@ -40,6 +41,8 @@ interface NamedHealthIndicatorCheck {
  */
 @Injectable()
 export class HealthChecksService {
+  private redisMetricRequest?: Promise<HealthIndicatorResult | undefined>;
+
   constructor(
     private readonly db: TypeOrmHealthIndicator,
     private readonly memory: MemoryHealthIndicator,
@@ -112,8 +115,8 @@ export class HealthChecksService {
 
     for (const check of this.getNamedChecks()) {
       try {
-        const result = await check.run();
-        const detail = result[check.key];
+        const result = await (check.key === 'redis' ? this.inspectRedis(check) : check.run());
+        const detail = result?.[check.key];
 
         statusByIndicator[check.key] = detail?.status === 'up' ? 1 : 0;
       } catch {
@@ -122,6 +125,26 @@ export class HealthChecksService {
     }
 
     return statusByIndicator;
+  }
+
+  private inspectRedis(
+    check: NamedHealthIndicatorCheck,
+  ): Promise<HealthIndicatorResult | undefined> {
+    if (this.redisMetricRequest === undefined) {
+      // Keep one outstanding PING, even after its scrape deadline expires.
+      // The shared client may only settle the PING when Redis responds again.
+      const request = Promise.resolve(check.run()).finally(() => {
+        this.redisMetricRequest = undefined;
+      });
+      let timer: ReturnType<typeof setTimeout>;
+      const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, 2_000, undefined);
+      });
+      this.redisMetricRequest = Promise.race([request, deadline]).finally(() =>
+        clearTimeout(timer),
+      );
+    }
+    return this.redisMetricRequest;
   }
 
   /** 체크 실행 중 예외 발생 = 해당 서비스 다운 → 0 반환 */

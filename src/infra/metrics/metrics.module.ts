@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 
+import { StreamsQueueMetricsService } from '../queue/streams-queue-metrics.service';
 import { MetricsInterceptor } from './http-metrics.interceptor';
 import { MetricsController } from './metrics.controller';
 import { MetricsService } from './metrics.service';
@@ -21,6 +22,7 @@ import { MetricsService } from './metrics.service';
   providers: [
     MetricsService,
     MetricsInterceptor,
+    StreamsQueueMetricsService,
     {
       provide: APP_INTERCEPTOR,
       useClass: MetricsInterceptor,

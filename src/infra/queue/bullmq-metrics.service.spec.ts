@@ -117,7 +117,7 @@ describe('BullmqMetricsService', () => {
 
       const metrics = await registry.metrics();
 
-      expect(queue.getJobCounts).toHaveBeenCalledWith('waiting');
+      expect(queue.getJobCounts).toHaveBeenCalledWith('waiting', 'active');
       expect(metrics).toContain('test_bullmq_queue_waiting');
       expect(metrics).toContain('7');
     });
@@ -128,9 +128,52 @@ describe('BullmqMetricsService', () => {
 
       const metrics = await registry.metrics();
 
-      expect(queue.getJobCounts).toHaveBeenCalledWith('active');
+      expect(queue.getJobCounts).toHaveBeenCalledWith('waiting', 'active');
       expect(metrics).toContain('test_bullmq_queue_active');
       expect(metrics).toContain('3');
+    });
+
+    it('omits earlier count values on a rejected Redis query', async () => {
+      const { registry, queue } = createMocks();
+      queue.getJobCounts.mockResolvedValue({ waiting: 7, active: 3 });
+      await registry.metrics();
+      queue.getJobCounts.mockRejectedValue(new Error('Redis unavailable'));
+      const metrics = await registry.metrics();
+      expect(metrics).not.toContain('test_bullmq_queue_waiting{');
+      expect(metrics).not.toContain('test_bullmq_queue_active{');
+    });
+
+    it('omits count values when Redis hangs and collects again after recovery', async () => {
+      jest.useFakeTimers();
+      try {
+        const { registry, queue } = createMocks();
+        queue.getJobCounts.mockResolvedValue({ waiting: 7, active: 3 });
+        const healthy = await registry.metrics();
+        expect(healthy).toContain('test_bullmq_queue_waiting{queue="background-jobs"} 7');
+        expect(healthy).toContain('test_bullmq_queue_active{queue="background-jobs"} 3');
+        let resolveCounts!: (value: { waiting: number; active: number }) => void;
+        queue.getJobCounts.mockClear().mockReturnValue(
+          new Promise((resolve) => {
+            resolveCounts = resolve;
+          }),
+        );
+        for (let scrape = 0; scrape < 2; scrape += 1) {
+          const pending = registry.metrics();
+          await jest.advanceTimersByTimeAsync(3_000);
+          const metrics = await pending;
+          expect(metrics).not.toContain('test_bullmq_queue_waiting{');
+          expect(metrics).not.toContain('test_bullmq_queue_active{');
+        }
+        expect(queue.getJobCounts).toHaveBeenCalledTimes(1);
+        resolveCounts({ waiting: 7, active: 3 });
+        await jest.advanceTimersByTimeAsync(0);
+        queue.getJobCounts.mockResolvedValue({ waiting: 8, active: 4 });
+        const recovered = await registry.metrics();
+        expect(recovered).toContain('test_bullmq_queue_waiting{queue="background-jobs"} 8');
+        expect(recovered).toContain('test_bullmq_queue_active{queue="background-jobs"} 4');
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('defaults to 0 when job counts are undefined', async () => {

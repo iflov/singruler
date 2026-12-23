@@ -105,14 +105,17 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
    SHA-256을 Deployment의 pod template annotation에 patch하고 rollout을 기다린다. 동일한 manifest는 동일한 checksum을 갖고,
    내용이 바뀌면 Pod가 교체되어 새 규칙을 읽는다. Prometheus 데이터는 emptyDir라
    Pod 교체 시 기존 지표가 사라진다. 배포 후 별도 로컬 포트로 연결하여
-   `/api/v1/rules` 응답의 `data.groups[].rules[].name`에 `StreamsQueueBacklog`가 있는지 확인한다.
+   `/api/v1/rules` 응답의 `data.groups[].rules[].name`에 `StreamsQueueBacklog`,
+   `StreamsDeadLetter`, `StreamsQueueMetricsUnavailable`이 모두 있는지 확인한다.
+   API의 `/v1/system/metrics`에서 네 스트림의 수집 성공 값과 잡·DLQ 길이 지표를 확인한다.
+   API와 각 워커의 `ANALYSIS_DLQ_STREAM`, `FEEDBACK_DLQ_STREAM` 설정도 일치해야 한다.
 
    ```bash
    # 별도 터미널에서 실행하고 유지
    kubectl -n observability port-forward svc/prometheus 19090:9090
    # 다른 터미널에서 확인
    curl --fail --silent --show-error http://127.0.0.1:19090/api/v1/rules |
-     python3 -c 'import json,sys; assert any(r.get("name") == "StreamsQueueBacklog" for g in json.load(sys.stdin)["data"]["groups"] for r in g["rules"]); print("StreamsQueueBacklog loaded")'
+     python3 -c 'import json,sys; names={r.get("name") for g in json.load(sys.stdin)["data"]["groups"] for r in g["rules"]}; expected={"StreamsQueueBacklog","StreamsDeadLetter","StreamsQueueMetricsUnavailable"}; assert expected <= names, expected - names; print("All queue alerts loaded")'
    ```
 
 7. 새 워커 문제가 발생하면 길이 제한 없는 API를 유지하면서 워커만 옛 이미지로
@@ -143,11 +146,27 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 ### 경보 한계
 
 현재 Alertmanager가 없어 경보는 Prometheus 화면에만 보인다. 정상 부하에서도 큐가
-30분 동안 비지 않으면 경보가 발생한다. 계속 실패하는 잡은 5분마다 재수령되고
-최대 재시도 설정에 따라 약 15분 뒤 DLQ로 빠질 수 있어 모든 잡이 실패해도 30분
-길이 경보가 울리지 않을 수 있다. 길이 지표 수집이 실패하면 API가 0을 보고하므로
-적체 중 Redis 연결 장애가 발생하면 경보가 풀릴 수 있다. DLQ 신호와 수집 실패
-신호는 이번 경보의 범위 밖이다.
+30분 동안 비지 않으면 `StreamsQueueBacklog`가 발생한다. 계속 실패하는 잡은 5분마다
+재수령되고 최대 재시도 설정에 따라 약 15분 뒤 DLQ로 빠질 수 있다. 이 경우 원래 큐의
+적체 경보는 발생하지 않을 수 있지만 `app_streams_dlq_length > 0`이 5분 지속되면
+`StreamsDeadLetter` warning이 발생한다. 30분이 지나도 DLQ가 비어 있지 않으면 유지된다.
+
+DLQ 경보를 해소하려면 `XRANGE <dlq-stream> - + COUNT 100` 등으로 실패 이유와 원래 ID,
+잡 상태를 확인한다. 운영자가 복구 또는 재처리 결과를 확인한 항목만 `XDEL <dlq-stream> <id>`로
+정리한다. DLQ에 새 실패가 쌓이는지 계속 확인하며 모든 항목을 처리해 XLEN이 0이 되면
+경보가 해소된다. DLQ 본문과 소유권 거절 경고 로그에는 내부 사용자 식별자인 `userId`가
+포함되며 거절 로그에는 `sessionId`와 메시지 ID도 포함된다. 조회 및 공유는 접근 권한과
+기존 로그 보관 기간을 따르고, 거절된 본문은 기존대로 ACK 및 삭제된다.
+
+Redis 수집 실패 시 해당 스트림의 길이와 pending 또는 DLQ 지표의 값을 제외한다.
+`app_streams_queue_collect_success{stream}`이 0으로 5분 지속되면
+`StreamsQueueMetricsUnavailable` warning이 발생한다. Redis가 응답하지 않으면
+적체 및 DLQ 경보가 사라질 수 있으므로 수집 실패 경보를 함께 확인한다. 스트림별 수집은
+동시에 수행하고 Redis 명령에는 2초 제한을 둔다. 지표 경로의 Redis 상태 확인과 BullMQ
+개수 조회도 시간 제한을 두며, 건강 상태 확인 실패는 0, BullMQ 개수 확인 실패는 값 없음으로
+나타난다. Redis를 설정으로 비활성화한 경우에는 큐 길이와 pending, DLQ 길이는 0으로
+표시하고 수집 성공 지표는 나타나지 않는다. API 자체가 응답하지 않으면 Prometheus의
+`up` 지표도 확인해야 한다. Streams 수집은 BullMQ 활성화 여부와 관계없이 실행한다.
 
 ### 옛 항목의 2단계 정리 (SR-11)
 

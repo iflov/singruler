@@ -8,6 +8,7 @@ import { BACKGROUND_JOBS_QUEUE } from './background-jobs.constants';
 
 @Injectable()
 export class BullmqMetricsService {
+  private countRequest?: Promise<Record<string, number> | undefined>;
   private readonly activeJobsGauge: Gauge<'queue'>;
   private readonly durationHistogram: Histogram<'queue' | 'job_name'>;
   private readonly failedJobsCounter: Counter<'queue' | 'job_name'>;
@@ -62,16 +63,7 @@ export class BullmqMetricsService {
     this.waitingJobsGauge =
       (registry.getSingleMetric(waitingMetricName) as Gauge<'queue'> | undefined) ??
       new Gauge({
-        collect: async () => {
-          const counts = await this.queue.getJobCounts('waiting');
-
-          this.waitingJobsGauge.set(
-            {
-              queue: this.queue.name,
-            },
-            counts.waiting ?? 0,
-          );
-        },
+        collect: () => this.collectCount(this.waitingJobsGauge, 'waiting'),
         help: 'Current number of BullMQ jobs waiting in the queue',
         labelNames: ['queue'],
         name: waitingMetricName,
@@ -81,21 +73,42 @@ export class BullmqMetricsService {
     this.activeJobsGauge =
       (registry.getSingleMetric(activeMetricName) as Gauge<'queue'> | undefined) ??
       new Gauge({
-        collect: async () => {
-          const counts = await this.queue.getJobCounts('active');
-
-          this.activeJobsGauge.set(
-            {
-              queue: this.queue.name,
-            },
-            counts.active ?? 0,
-          );
-        },
+        collect: () => this.collectCount(this.activeJobsGauge, 'active'),
         help: 'Current number of BullMQ jobs actively processing',
         labelNames: ['queue'],
         name: activeMetricName,
         registers: [registry],
       });
+  }
+
+  private async collectCount(gauge: Gauge<'queue'>, type: 'waiting' | 'active'): Promise<void> {
+    const labels = { queue: this.queue.name };
+    try {
+      const counts = await this.getCounts();
+      if (counts !== undefined) {
+        gauge.set(labels, counts[type] ?? 0);
+        return;
+      }
+    } catch {
+      // Redis errors are represented by an absent queue count sample.
+    }
+    gauge.remove(labels);
+  }
+
+  private getCounts(): Promise<Record<string, number> | undefined> {
+    if (this.countRequest === undefined) {
+      // A timed-out BullMQ request may still be queued. Reuse its bounded result until
+      // the underlying request settles so repeated scrapes do not enqueue more commands.
+      const request = this.queue.getJobCounts('waiting', 'active').finally(() => {
+        this.countRequest = undefined;
+      });
+      let timer: ReturnType<typeof setTimeout>;
+      const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, 2_000, undefined);
+      });
+      this.countRequest = Promise.race([request, deadline]).finally(() => clearTimeout(timer));
+    }
+    return this.countRequest;
   }
 
   recordProcessed(jobName: string, durationSeconds: number): void {
