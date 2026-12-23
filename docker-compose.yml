@@ -69,6 +69,10 @@ services:
       SIGNED_URL_TTL_SEC: ${SIGNED_URL_TTL_SEC:-900}
       ANALYSIS_STREAM: ${ANALYSIS_STREAM:-analysis:jobs}
       ANALYSIS_GROUP: ${ANALYSIS_GROUP:-audio-workers}
+      ANALYSIS_DLQ_STREAM: ${ANALYSIS_DLQ_STREAM:-analysis:dlq}
+      FEEDBACK_STREAM: ${FEEDBACK_STREAM:-feedback:jobs}
+      FEEDBACK_GROUP: ${FEEDBACK_GROUP:-rag-workers}
+      FEEDBACK_DLQ_STREAM: ${FEEDBACK_DLQ_STREAM:-feedback:dlq}
     ports:
       - '${APP_HOST_PORT:-3000}:3000'
 

@@ -9,6 +9,8 @@ type RedisPendingSummary = [number | string, string | null, string | null, unkno
 
 @Injectable()
 export class StreamsQueueMetricsService {
+  private readonly dlqGauge: Gauge<'stream'>;
+  private readonly dlqStreams: string[];
   private readonly lengthGauge: Gauge<'stream'>;
   private readonly logger = new Logger(StreamsQueueMetricsService.name);
   private readonly pendingGauge: Gauge<'stream' | 'group'>;
@@ -30,10 +32,16 @@ export class StreamsQueueMetricsService {
       },
     ];
 
+    this.dlqStreams = [
+      configService.get<string>('ANALYSIS_DLQ_STREAM') ?? 'analysis:dlq',
+      configService.get<string>('FEEDBACK_DLQ_STREAM') ?? 'feedback:dlq',
+    ];
+
     const registry = metricsService.getRegistry();
     const prefix = metricsService.getPrefix();
     const lengthMetricName = `${prefix}streams_queue_length`;
     const pendingMetricName = `${prefix}streams_queue_pending`;
+    const dlqMetricName = `${prefix}streams_dlq_length`;
 
     this.lengthGauge =
       (registry.getSingleMetric(lengthMetricName) as Gauge<'stream'> | undefined) ??
@@ -47,6 +55,20 @@ export class StreamsQueueMetricsService {
         help: 'Current Redis Streams queue length',
         labelNames: ['stream'],
         name: lengthMetricName,
+        registers: [registry],
+      });
+
+    this.dlqGauge =
+      (registry.getSingleMetric(dlqMetricName) as Gauge<'stream'> | undefined) ??
+      new Gauge({
+        collect: async () => {
+          for (const stream of this.dlqStreams) {
+            this.dlqGauge.set({ stream }, await this.collectLength(stream));
+          }
+        },
+        help: 'Current Redis Streams dead letter queue length',
+        labelNames: ['stream'],
+        name: dlqMetricName,
         registers: [registry],
       });
 

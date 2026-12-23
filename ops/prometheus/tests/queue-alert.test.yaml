@@ -26,3 +26,34 @@ tests:
       - eval_time: 31m
         alertname: StreamsQueueBacklog
         exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'app_streams_dlq_length{stream="analysis:dlq"}'
+        values: '2+0x31 0'
+      - series: 'app_streams_dlq_length{stream="feedback:dlq"}'
+        values: '0+0x32'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StreamsDeadLetter
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StreamsDeadLetter
+        exp_alerts:
+          - exp_labels:
+              stream: analysis:dlq
+              severity: warning
+            exp_annotations:
+              summary: Redis Streams dead letter queue contains failed jobs
+              description: 'Stream analysis:dlq has contained failed jobs for at least 5 minutes.'
+      - eval_time: 31m
+        alertname: StreamsDeadLetter
+        exp_alerts:
+          - exp_labels:
+              stream: analysis:dlq
+              severity: warning
+            exp_annotations:
+              summary: Redis Streams dead letter queue contains failed jobs
+              description: 'Stream analysis:dlq has contained failed jobs for at least 5 minutes.'
+      - eval_time: 32m
+        alertname: StreamsDeadLetter
+        exp_alerts: []

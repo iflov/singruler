@@ -116,8 +116,10 @@ export const validationSchema = Joi.object({
     .positive()
     .default(50 * 1024 * 1024),
   ANALYSIS_STREAM: Joi.string().default('analysis:jobs'),
+  ANALYSIS_DLQ_STREAM: Joi.string().default('analysis:dlq'),
   ANALYSIS_GROUP: Joi.string().default('audio-workers'),
   FEEDBACK_STREAM: Joi.string().default('feedback:jobs'),
+  FEEDBACK_DLQ_STREAM: Joi.string().default('feedback:dlq'),
   FEEDBACK_GROUP: Joi.string().default('rag-workers'),
   RAG_ADMIN_EMAILS: Joi.string().allow('').default(''),
   GOOGLE_APPLICATION_CREDENTIALS: Joi.string().allow(''),

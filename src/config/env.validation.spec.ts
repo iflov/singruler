@@ -78,8 +78,10 @@ describe('validationSchema', () => {
       expect(value.SIGNED_URL_TTL_SEC).toBe(900);
       expect(value.STREAM_MAXLEN).toBeUndefined();
       expect(value.ANALYSIS_STREAM).toBe('analysis:jobs');
+      expect(value.ANALYSIS_DLQ_STREAM).toBe('analysis:dlq');
       expect(value.ANALYSIS_GROUP).toBe('audio-workers');
       expect(value.FEEDBACK_STREAM).toBe('feedback:jobs');
+      expect(value.FEEDBACK_DLQ_STREAM).toBe('feedback:dlq');
       expect(value.FEEDBACK_GROUP).toBe('rag-workers');
       expect(value.RAG_ADMIN_EMAILS).toBe('');
       expect(value.GRAFANA_HOST_PORT).toBe(3001);
@@ -161,8 +163,10 @@ describe('validationSchema', () => {
         STORAGE_PUBLIC_ENDPOINT: 'http://localhost:4443',
         SIGNED_URL_TTL_SEC: 600,
         ANALYSIS_STREAM: 'analysis:custom',
+        ANALYSIS_DLQ_STREAM: 'analysis:custom-dlq',
         ANALYSIS_GROUP: 'workers-prod',
         FEEDBACK_STREAM: 'feedback:custom',
+        FEEDBACK_DLQ_STREAM: 'feedback:custom-dlq',
         FEEDBACK_GROUP: 'rag-workers-prod',
         RAG_ADMIN_EMAILS: 'admin@example.com,ops@example.com',
         GOOGLE_APPLICATION_CREDENTIALS: '/var/secrets/google/key.json',
@@ -197,7 +201,9 @@ describe('validationSchema', () => {
       expect(value.STORAGE_ENDPOINT).toBe('http://fake-gcs:4443');
       expect(value.STORAGE_PUBLIC_ENDPOINT).toBe('http://localhost:4443');
       expect(value.ANALYSIS_STREAM).toBe('analysis:custom');
+      expect(value.ANALYSIS_DLQ_STREAM).toBe('analysis:custom-dlq');
       expect(value.FEEDBACK_STREAM).toBe('feedback:custom');
+      expect(value.FEEDBACK_DLQ_STREAM).toBe('feedback:custom-dlq');
       expect(value.RAG_ADMIN_EMAILS).toBe('admin@example.com,ops@example.com');
     });
 
