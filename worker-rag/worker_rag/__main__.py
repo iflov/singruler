@@ -187,7 +187,12 @@ def process_message(
             raise ValueError(f"Unsupported feedback job type: {job_type!r}")
         acknowledge_and_delete(redis_client, config, message_id)
     except JobOwnershipError:
-        logger.warning("Rejected feedback job %s because userId did not own session", message_id)
+        logger.warning(
+            "Rejected feedback job %s sessionId=%s userId=%s because userId did not own session",
+            message_id,
+            fields.get("sessionId"),
+            fields.get("userId"),
+        )
         acknowledge_and_delete(redis_client, config, message_id)
     except Exception:
         logger.exception("Failed to process feedback job %s", message_id)

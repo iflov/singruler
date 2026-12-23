@@ -284,7 +284,7 @@ def stub_feedback(monkeypatch, *, cached=False):
 
 
 @pytest.mark.parametrize("outcome", ["grounded", "cached", "rejected"])
-def test_terminal_feedback_job_disappears_from_stream_and_pending(queued_redis, monkeypatch, outcome):
+def test_terminal_feedback_job_disappears_from_stream_and_pending(queued_redis, monkeypatch, caplog, outcome):
     client, config = queued_redis
     user_id = "wrong-user" if outcome == "rejected" else "user-id"
     job_id, fields = enqueue_and_read(client, config, user_id=user_id)
@@ -295,6 +295,12 @@ def test_terminal_feedback_job_disappears_from_stream_and_pending(queued_redis, 
     assert client.xrange(config.stream, job_id, job_id) == []
     assert client.xpending(config.stream, config.group)["pending"] == 0
     assert generation.calls == (1 if outcome == "grounded" else 0)
+    assert client.xlen(config.dlq_stream) == 0
+    if outcome == "rejected":
+        warning = next(record for record in caplog.records if record.levelname == "WARNING")
+        assert job_id in warning.getMessage()
+        assert "sessionId=session-id" in warning.getMessage()
+        assert "userId=wrong-user" in warning.getMessage()
 
 
 def test_reindex_job_disappears_from_stream_and_pending(queued_redis, monkeypatch):
