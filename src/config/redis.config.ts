@@ -22,7 +22,8 @@ export function buildRedisOptions(configService: ConfigService): RedisOptions {
 
   return {
     db: configService.get<number>('REDIS_DB') ?? 0,
-    enableReadyCheck: false,
+    // Without the ready check, ioredis can stay "ready" with no socket after a failed reconnect.
+    enableReadyCheck: true,
     host: configService.get<string>('REDIS_HOST') ?? 'localhost',
     keyPrefix: configService.get<string>('REDIS_KEY_PREFIX') ?? '',
     lazyConnect: true,
@@ -47,7 +48,7 @@ export function buildSessionRedisOptions(configService: ConfigService): RedisOpt
 
   return {
     db: 0,
-    enableReadyCheck: false,
+    enableReadyCheck: true,
     host: configService.get<string>('SESSION_REDIS_HOST') ?? 'localhost',
     keyPrefix: configService.get<string>('SESSION_REDIS_KEY_PREFIX') ?? 'sess:',
     lazyConnect: true,

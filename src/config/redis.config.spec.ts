@@ -63,7 +63,7 @@ describe('buildRedisOptions', () => {
 
     expect(options).toStrictEqual({
       db: 0,
-      enableReadyCheck: false,
+      enableReadyCheck: true,
       host: 'localhost',
       keyPrefix: '',
       lazyConnect: true,
@@ -85,7 +85,7 @@ describe('buildRedisOptions', () => {
 
     expect(options).toStrictEqual({
       db: 2,
-      enableReadyCheck: false,
+      enableReadyCheck: true,
       host: 'redis.example.com',
       keyPrefix: 'app:',
       lazyConnect: true,
@@ -120,7 +120,7 @@ describe('buildSessionRedisOptions', () => {
 
     expect(buildSessionRedisOptions(config)).toStrictEqual({
       db: 0,
-      enableReadyCheck: false,
+      enableReadyCheck: true,
       host: 'localhost',
       keyPrefix: 'sess:',
       lazyConnect: true,
@@ -140,7 +140,7 @@ describe('buildSessionRedisOptions', () => {
 
     expect(buildSessionRedisOptions(config)).toStrictEqual({
       db: 0,
-      enableReadyCheck: false,
+      enableReadyCheck: true,
       host: 'session.example.com',
       keyPrefix: 'auth:',
       lazyConnect: true,
