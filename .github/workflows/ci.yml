@@ -12,6 +12,19 @@ permissions:
 jobs:
   api:
     runs-on: ubuntu-latest
+    # Bounds the job if Redis dies mid-run: Jest then never exits on its own.
+    timeout-minutes: 15
+    # Tests that need a real Redis skip themselves unless REDIS_TEST_URL is set.
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,6 +43,8 @@ jobs:
       - run: corepack yarn lint
       - run: corepack yarn typecheck
       - run: corepack yarn test
+        env:
+          REDIS_TEST_URL: redis://localhost:6379
       - run: corepack yarn build
       - run: corepack yarn check:observability
 
@@ -55,6 +70,17 @@ jobs:
 
   workers:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -68,9 +94,11 @@ jobs:
       - run: python -m pytest worker-audio/tests -q
         env:
           PYTHONPATH: worker-audio
+          REDIS_TEST_URL: redis://localhost:6379
       - run: python -m pytest worker-rag/tests -q
         env:
           PYTHONPATH: worker-rag
+          REDIS_TEST_URL: redis://localhost:6379
 
   e2e:
     runs-on: ubuntu-latest
