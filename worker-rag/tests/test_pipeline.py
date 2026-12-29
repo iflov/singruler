@@ -106,6 +106,57 @@ def test_incomplete_index_raises_and_leaves_stored_feedback_alone(force: bool) -
     assert store.replace_count == 0
 
 
+@pytest.mark.parametrize("force", [False, True])
+def test_incomplete_index_does_not_block_a_session_without_flags(force: bool) -> None:
+    # Nothing to search for, so waiting for the reindex would not change the result.
+    store = MemoryFeedbackStore(vector_candidates=[], trgm_candidates=[])
+    store.flags = []
+    store.chunks_missing_vector = 1
+    generation = FakeGeneration()
+
+    result = generate_feedback(
+        config(),
+        "session-id",
+        embedding_port=FakeEmbedding(),
+        force=force,
+        generation_port=generation,
+        store=store,
+        user_id="user-id",
+    )
+
+    assert result.status == "no_evidence"
+    assert generation.calls == 0
+    assert store.no_evidence_count == 1
+
+
+def test_incomplete_index_does_not_block_reusing_stored_feedback() -> None:
+    store = MemoryFeedbackStore(vector_candidates=[], trgm_candidates=[])
+    store.chunks_missing_vector = 1
+    store.cached = FeedbackResult(
+        body="cached",
+        cited_chunk_ids=["a"],
+        flags_hash=hash_flags(store.flags),
+        id="cached-id",
+        model=GENERATION_MODEL,
+        session_id="session-id",
+        status="grounded",
+    )
+    generation = FakeGeneration()
+
+    result = generate_feedback(
+        config(),
+        "session-id",
+        embedding_port=FakeEmbedding(),
+        generation_port=generation,
+        store=store,
+        user_id="user-id",
+    )
+
+    assert result == store.cached
+    assert generation.calls == 0
+    assert store.replace_count == 0
+
+
 def test_empty_kb_is_no_evidence_not_an_error() -> None:
     store = MemoryFeedbackStore(vector_candidates=[], trgm_candidates=[])
 
