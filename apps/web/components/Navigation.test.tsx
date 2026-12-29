@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { apiFetch, clearAccessToken } from '../lib/api';
@@ -19,6 +19,7 @@ function SessionsProbe() {
 describe('Navigation', () => {
   afterEach(() => {
     clearAccessToken();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
@@ -26,6 +27,7 @@ describe('Navigation', () => {
   it.each([200, 500])(
     'clears visible and cached session data after logout returns %s',
     async (status) => {
+      vi.useFakeTimers();
       vi.stubEnv('NEXT_PUBLIC_API_BASE_URL', 'https://api.example.com');
       const json = (data: unknown, code = 200) =>
         Promise.resolve(
@@ -55,11 +57,17 @@ describe('Navigation', () => {
         </QueryClientProvider>,
       );
       expect(screen.queryByRole('button', { name: '로그아웃' })).toBeNull();
-      expect(await screen.findByText('내 세션 자료')).toBeVisible();
+      // First apply auth bootstrap, then deliver the query's scheduled render.
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      await act(async () => vi.advanceTimersByTimeAsync(10));
+      expect(screen.getByText('내 세션 자료')).toBeVisible();
 
-      fireEvent.click(screen.getByRole('button', { name: '로그아웃' }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '로그아웃' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
 
-      expect(await screen.findByRole('link', { name: '로그인' })).toBeVisible();
+      expect(screen.getByRole('link', { name: '로그인' })).toBeVisible();
       expect(screen.queryByRole('button', { name: '로그아웃' })).toBeNull();
       expect(screen.queryByText('내 세션 자료')).toBeNull();
       expect(client.getQueryData(['sessions'])).toBeUndefined();
