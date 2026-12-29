@@ -1197,7 +1197,7 @@ describe('AppController (e2e)', () => {
       data: {
         id: sessionId,
         metric: {
-          analyzerVersion: 'pyin-1',
+          analyzerVersion: 'pyin-2',
           durationS: expect.any(Number),
           dynamicRangeSt: expect.any(Number),
           f0MaxHz: expect.any(Number),
@@ -1224,7 +1224,7 @@ describe('AppController (e2e)', () => {
     expect(getResponse.body.data.weaknessFlags).toHaveLength(1);
     expect(getResponse.body.data.weaknessFlags[0]).toMatchObject({
       evidence: {
-        analyzer_version: 'pyin-1',
+        analyzer_version: 'pyin-2',
         comparator: '<',
         metric: 'dynamic_range_st',
         threshold: 4,
