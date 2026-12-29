@@ -7,6 +7,14 @@ class JobOwnershipError(PermissionError):
     """Raised when an internal feedback job fails owner validation."""
 
 
+class PermanentJobError(ValueError):
+    """A failure that waiting cannot fix, so the job goes to the DLQ without a retry."""
+
+    def __init__(self, message: str, *, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class WeaknessFlag:
     tag: str

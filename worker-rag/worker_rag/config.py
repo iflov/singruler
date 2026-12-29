@@ -62,8 +62,7 @@ class WorkerConfig:
     embedding_provider: str = "ollama"
     generation_provider: str = "ollama"
     ollama_url: str = "http://localhost:11434"
-    # One job makes one embedding and one generation call. Both timeouts together
-    # must stay below xautoclaim_min_idle_ms, or a slow job is reclaimed and run twice.
+    # load_config checks that the calls of one job finish before it is reclaimed.
     ollama_timeout_s: float = 120.0
 
 
@@ -97,11 +96,28 @@ def _model(name: str, provider: str, defaults: dict[str, str | None]) -> str:
     return model
 
 
+def _check_config(config: WorkerConfig) -> WorkerConfig:
+    if config.embedding_dim != EMBEDDING_DIM:
+        raise ValueError(
+            f"EMBEDDING_DIM must be {EMBEDDING_DIM}, the size of kb_chunks.embedding, "
+            f"got {config.embedding_dim}"
+        )
+    # One feedback job makes one embedding and one generation call.
+    calls = [config.embedding_provider, config.generation_provider].count("ollama")
+    # Written as `not (<)` so a NaN timeout is rejected too.
+    if calls and not calls * config.ollama_timeout_s * 1000 < config.xautoclaim_min_idle_ms:
+        raise ValueError(
+            f"OLLAMA_TIMEOUT_S={config.ollama_timeout_s:g} for {calls} call(s) must stay below "
+            f"XAUTOCLAIM_MIN_IDLE_MS={config.xautoclaim_min_idle_ms}, or a slow job runs twice"
+        )
+    return config
+
+
 def load_config() -> WorkerConfig:
     fake_providers = _bool_env("WORKER_RAG_FAKE_PROVIDERS")
     embedding_provider = _provider("EMBEDDING_PROVIDER", fake_providers, DEFAULT_EMBEDDING_MODELS)
     generation_provider = _provider("GENERATION_PROVIDER", fake_providers, DEFAULT_GENERATION_MODELS)
-    return WorkerConfig(
+    config = WorkerConfig(
         redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
         pg_dsn=os.getenv("PG_DSN", "postgresql://app:app@localhost:5432/app"),
         stream=os.getenv("FEEDBACK_STREAM", "feedback:jobs"),
@@ -135,4 +151,5 @@ def load_config() -> WorkerConfig:
         ollama_url=_optional_env("OLLAMA_URL") or "http://localhost:11434",
         ollama_timeout_s=float(os.getenv("OLLAMA_TIMEOUT_S", "120")),
     )
+    return _check_config(config)
 

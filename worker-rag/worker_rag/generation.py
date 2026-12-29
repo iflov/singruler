@@ -6,7 +6,7 @@ from typing import Protocol
 
 from .config import WorkerConfig
 from .embedding import post_ollama
-from .models import Chunk, GenerationResult, WeaknessFlag
+from .models import Chunk, GenerationResult, PermanentJobError, WeaknessFlag
 
 _JSON_FENCE_PREFIX = re.compile(r"^```[a-zA-Z0-9]*\n?")
 _JSON_FENCE_SUFFIX = re.compile(r"\n?```$")
@@ -135,13 +135,19 @@ def parse_generation_payload(text: str) -> GenerationResult:
     try:
         payload = json.loads(cleaned)
     except json.JSONDecodeError as error:
-        raise ValueError(f"Generation response was not valid JSON: {error}") from error
+        raise PermanentJobError(
+            f"Generation response was not valid JSON: {error}", reason="invalid_response"
+        ) from error
     if not isinstance(payload, dict):
-        raise ValueError("Generation response must be a JSON object")
+        raise PermanentJobError(
+            "Generation response must be a JSON object", reason="invalid_response"
+        )
     body = payload.get("body")
     cited_chunk_ids = payload.get("cited_chunk_ids")
     if not isinstance(body, str) or not isinstance(cited_chunk_ids, list):
-        raise ValueError("Generation response must contain body and cited_chunk_ids")
+        raise PermanentJobError(
+            "Generation response must contain body and cited_chunk_ids", reason="invalid_response"
+        )
     return GenerationResult(
         body=body,
         cited_chunk_ids=[str(chunk_id) for chunk_id in cited_chunk_ids],

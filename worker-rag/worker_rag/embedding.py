@@ -5,9 +5,11 @@ import json
 import math
 import re
 from typing import Any, Protocol
+import urllib.error
 import urllib.request
 
 from .config import EMBEDDING_DIM, WorkerConfig
+from .models import PermanentJobError
 
 TOKEN_PATTERN = re.compile(r"[0-9A-Za-z가-힣_]+")
 TAG_TOKEN_WEIGHT = 12.0
@@ -56,14 +58,26 @@ class OpenAIEmbedding:
 
 
 def post_ollama(base_url: str, path: str, payload: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
-    """POST to the Ollama server. Connection errors and timeouts propagate to the job loop."""
+    """POST to the Ollama server.
+
+    Connection errors, timeouts and server errors propagate to the job loop, which
+    retries them. A missing model stays missing until someone pulls it.
+    """
     request = urllib.request.Request(
         base_url.rstrip("/") + path,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=timeout_s) as response:
-        body = json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        detail = error.read(500).decode("utf-8", errors="replace")
+        raise PermanentJobError(
+            f"Ollama {path} returned 404: {detail}", reason="model_not_found"
+        ) from error
     if not isinstance(body, dict):
         raise ValueError(f"Ollama {path} must return a JSON object")
     return body
@@ -86,7 +100,9 @@ class OllamaEmbedding:
         )
         embeddings = response.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
-            raise ValueError("Ollama must return one embedding per input text")
+            raise PermanentJobError(
+                "Ollama must return one embedding per input text", reason="invalid_response"
+            )
         for embedding in embeddings:
             ensure_embedding_dim(embedding, self.expected_dim)
         return embeddings
@@ -111,7 +127,10 @@ def build_embedding_port(config: WorkerConfig) -> EmbeddingPort:
 
 def ensure_embedding_dim(embedding: list[float], expected_dim: int) -> None:
     if len(embedding) != expected_dim:
-        raise ValueError(f"Embedding dimension {len(embedding)} did not match {expected_dim}")
+        raise PermanentJobError(
+            f"Embedding dimension {len(embedding)} did not match {expected_dim}",
+            reason="invalid_response",
+        )
 
 
 def _hash_embedding(text: str, dim: int) -> list[float]:

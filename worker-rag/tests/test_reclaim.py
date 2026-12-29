@@ -13,6 +13,7 @@ from redis import Redis
 
 from worker_rag.__main__ import ensure_consumer_group, process_message, process_pending
 from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
+from worker_rag.models import PermanentJobError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -353,6 +354,44 @@ def test_failed_feedback_job_stays_pending_and_is_reclaimed(queued_redis, monkey
     stub_feedback(monkeypatch)
     assert process_pending(client, replace(config, consumer="worker-2")) == 1
     assert client.xrange(config.stream, job_id, job_id) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+
+
+@pytest.mark.parametrize("reason", ["model_not_found", "invalid_response"])
+def test_permanent_failure_moves_to_dlq_without_a_retry(queued_redis, monkeypatch, reason):
+    client, config = queued_redis
+    job_id, fields = enqueue_and_read(client, config)
+    calls = []
+
+    def permanent(*_, **__):
+        calls.append(1)
+        raise PermanentJobError("will not heal", reason=reason)
+
+    monkeypatch.setattr("worker_rag.__main__.generate_feedback", permanent)
+    process_message(client, config, job_id, fields)
+
+    assert client.xrange(config.stream) == []
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert [entry for _, entry in client.xrange(config.dlq_stream)] == [
+        {**fields, "deliveryCount": "1", "failedReason": reason, "originalMessageId": job_id}
+    ]
+    assert process_pending(client, config) == 0
+    assert calls == [1]
+
+
+def test_permanent_failure_in_worker_once_mode_is_stored_and_still_raised(queued_redis, monkeypatch):
+    client, config = queued_redis
+    config = replace(config, worker_once=True)
+    job_id, fields = enqueue_and_read(client, config)
+
+    def permanent(*_, **__):
+        raise PermanentJobError("will not heal", reason="model_not_found")
+
+    monkeypatch.setattr("worker_rag.__main__.generate_feedback", permanent)
+    with pytest.raises(PermanentJobError):
+        process_message(client, config, job_id, fields)
+
+    assert client.xlen(config.dlq_stream) == 1
     assert client.xpending(config.stream, config.group)["pending"] == 0
 
 

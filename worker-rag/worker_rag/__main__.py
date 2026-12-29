@@ -9,7 +9,7 @@ from redis import Redis
 from redis.exceptions import ResponseError
 
 from .config import WorkerConfig, load_config
-from .models import JobOwnershipError
+from .models import JobOwnershipError, PermanentJobError
 from .pipeline import generate_feedback
 from .reindex import run as run_reindex
 
@@ -137,22 +137,24 @@ def move_to_dlq(
     message_id: str,
     fields: Mapping[str, str],
     delivery_count: int,
+    reason: str = "max_retries_exceeded",
 ) -> None:
     redis_client.xadd(
         config.dlq_stream,
         {
             **fields,
             "deliveryCount": str(delivery_count),
-            "failedReason": "max_retries_exceeded",
+            "failedReason": reason,
             "originalMessageId": message_id,
         },
     )
     acknowledge_and_delete(redis_client, config, message_id)
     logger.warning(
-        "Moved feedback job %s to %s after %d deliveries",
+        "Moved feedback job %s to %s after %d deliveries reason=%s",
         message_id,
         config.dlq_stream,
         delivery_count,
+        reason,
     )
 
 
@@ -194,6 +196,12 @@ def process_message(
             fields.get("userId"),
         )
         acknowledge_and_delete(redis_client, config, message_id)
+    except PermanentJobError as error:
+        logger.exception("Feedback job %s cannot succeed on a retry", message_id)
+        delivery_count = get_delivery_count(redis_client, config, message_id, fields)
+        move_to_dlq(redis_client, config, message_id, fields, delivery_count, error.reason)
+        if config.worker_once:
+            raise
     except Exception:
         logger.exception("Failed to process feedback job %s", message_id)
         if config.worker_once:
