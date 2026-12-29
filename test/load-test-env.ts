@@ -34,8 +34,10 @@ process.env.REFRESH_COOKIE_NAME = 'rt';
 process.env.GCS_BUCKET = 'singruler-test';
 process.env.GCS_PROJECT_ID = 'singruler-test';
 process.env.STORAGE_PROVIDER = 'gcs';
-process.env.STORAGE_ENDPOINT = 'http://127.0.0.1:4443';
-process.env.STORAGE_PUBLIC_ENDPOINT = 'http://127.0.0.1:4443';
+// Use the same host as fake-gcs-server's -public-host for signed upload routes.
+const storageOrigin = process.env.E2E_STORAGE_ORIGIN ?? 'http://localhost:4443';
+process.env.STORAGE_ENDPOINT = storageOrigin;
+process.env.STORAGE_PUBLIC_ENDPOINT = storageOrigin;
 process.env.SIGNED_URL_TTL_SEC = '900';
 process.env.ANALYSIS_STREAM = `analysis:jobs:e2e:${process.pid}`;
 process.env.ANALYSIS_GROUP = `audio-workers-e2e-${process.pid}`;

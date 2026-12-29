@@ -82,7 +82,7 @@ const ragAdminEmail = 'feedback-admin@example.com';
 process.env.ANALYSIS_STREAM = analysisStream;
 process.env.ANALYSIS_GROUP = analysisGroup;
 process.env.FEEDBACK_STREAM = feedbackStream;
-const fakeGcsEndpoint = process.env.STORAGE_PUBLIC_ENDPOINT ?? 'http://127.0.0.1:4443';
+const fakeGcsEndpoint = process.env.STORAGE_PUBLIC_ENDPOINT ?? 'http://localhost:4443';
 const fakeGcsBucket = process.env.GCS_BUCKET ?? 'singruler-test';
 
 jest.setTimeout(90_000);
