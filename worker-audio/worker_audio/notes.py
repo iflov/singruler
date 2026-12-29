@@ -4,9 +4,9 @@ Adjacent 16 ms frames differ by a few cents even when the pitch swings by a whol
 tone within a second, so frame-to-frame change cannot show a slow wobble. These
 metrics look at the shape of each note instead.
 
-ponytail: a slow swing and a short melody can have the same shape. Notes that change
-faster than about four per second without settling are read as one swinging note, and
-a 2-3 Hz swing is read as separate notes. The median over all notes limits the effect.
+ponytail: a slow swing and a short melody can have the same shape. Notes shorter than
+about 0.3 s can be read as one swinging note, and a swing of 1.2 Hz or faster is read as
+separate notes. The median over all notes limits the effect.
 """
 from __future__ import annotations
 
@@ -27,6 +27,10 @@ NOTE_CHANGE_S = 0.24
 # A melody slows down on each note on the way up or down. A glide or a swing does not.
 # Smoothing leaves no level part in a note of 0.35 s, so compare with the speed around it.
 SLOWDOWN_RATIO = 0.6
+# SMOOTHING_S leaves about a fifth of a 6 Hz vibrato, enough to slow a swing down once
+# per cycle. Average the speed again, and drop slow places closer together than notes.
+SPEED_SMOOTHING_S = 0.112
+MIN_NOTE_SPACING_S = 0.25
 # Below this speed, differences are noise in the pitch track.
 SPEED_FLOOR_CENTS_PER_S = 100.0
 # Notes shorter than this do not show whether the pitch is held.
@@ -42,7 +46,7 @@ def split_notes(f0_hz: np.ndarray, voiced: np.ndarray, hop_s: float) -> list[np.
     window = max(1, round(SMOOTHING_S / hop_s))
     notes: list[np.ndarray] = []
     for run in _voiced_runs(f0_hz, voiced, hop_s):
-        edges = [0, *_note_changes(_smooth(run, window), hop_s), len(run)]
+        edges = [0, *_note_changes(_smooth_inside(run, window), hop_s), len(run)]
         for index, (start, end) in enumerate(zip(edges, edges[1:])):
             # Leave out the slide between two notes.
             start += _NOTE_EDGE_FRAMES if index > 0 else 0
@@ -96,6 +100,17 @@ def _smooth(values: np.ndarray, window: int) -> np.ndarray:
     return (total[index + half + 1] - total[index - half]) / (2 * half + 1)
 
 
+def _smooth_inside(values: np.ndarray, window: int) -> np.ndarray:
+    """Moving average that repeats the first and last full window, not raw vibrato, at the ends."""
+    half = window // 2
+    if len(values) <= 2 * half:
+        return np.full(len(values), float(np.mean(values)))
+    smooth = _smooth(values, window)
+    smooth[:half] = smooth[half]
+    smooth[len(values) - half :] = smooth[len(values) - half - 1]
+    return smooth
+
+
 def _note_changes(cents: np.ndarray, hop_s: float) -> list[int]:
     """Frames in the middle of a quick move from one pitch to another."""
     changes: list[int] = []
@@ -116,16 +131,20 @@ def _resting_points(cents: np.ndarray, hop_s: float) -> list[int]:
     turns = _turning_points(cents, NOTE_CHANGE_CENTS)
     if len(cents) < 2:
         return turns
-    speed = np.log(np.abs(np.gradient(_smooth(cents, 3))) / hop_s + SPEED_FLOOR_CENTS_PER_S)
+    window = max(1, round(SPEED_SMOOTHING_S / hop_s))
+    speed = np.abs(np.gradient(_smooth_inside(cents, window))) / hop_s
+    speed = np.log(speed + SPEED_FLOOR_CENTS_PER_S)
     drop = -np.log(SLOWDOWN_RATIO)
-    points = set(turns)
+    slow: list[int] = []
     for start, end in zip(turns, turns[1:]):
         part = speed[start : end + 1]
         extremes = _turning_points(part, drop)
         for before, middle, after in zip(extremes, extremes[1:], extremes[2:]):
             if min(part[before], part[after]) - part[middle] >= drop:
-                points.add(start + middle)
-    return sorted(points)
+                slow.append(start + middle)
+    gaps = np.diff([-np.inf, *slow, np.inf]) * hop_s >= MIN_NOTE_SPACING_S
+    apart = [at for at, left, right in zip(slow, gaps, gaps[1:]) if left and right]
+    return sorted({*turns, *apart})
 
 
 def _turning_points(values: np.ndarray, min_change: float) -> list[int]:

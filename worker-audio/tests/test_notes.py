@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from worker_audio.notes import pitch_stability_cents, split_notes
 from worker_audio.processor import AudioMetrics, analyze_audio_bytes
 from worker_audio.rules import apply_rules
 
@@ -136,3 +137,59 @@ def test_stability_is_unknown_without_a_note_long_enough_to_judge() -> None:
     assert metrics.pitch_stability_cents is None
     assert metrics.longest_sustain_s is not None
     assert "unstable_pitch" not in tags(metrics)
+
+
+HOP_S = 0.016
+
+
+def split_track(cents: np.ndarray) -> list[np.ndarray]:
+    """Notes of a pitch track given directly, so that the vibrato phase is exact."""
+    return split_notes(220.0 * 2 ** (cents / 1200), np.ones(len(cents), dtype=bool), HOP_S)
+
+
+def track_wave(rate_hz: float, extent_cents: float, phase: float, end_s: float) -> np.ndarray:
+    return extent_cents * np.sin(2 * np.pi * (rate_hz * np.arange(0, end_s, HOP_S) + phase))
+
+
+@pytest.mark.parametrize("rate_hz", [5.0, 6.0, 7.0])
+@pytest.mark.parametrize("extent_cents", [50.0, 90.0, 120.0])
+def test_vibrato_is_one_note_wherever_it_starts_and_ends(
+    rate_hz: float, extent_cents: float
+) -> None:
+    for phase in np.arange(0, 1, 0.125):
+        for end_s in (4.83, 4.9, 5.0):
+            notes = split_track(track_wave(rate_hz, extent_cents, phase, end_s))
+            assert len(notes) == 1, (phase, end_s)
+
+
+@pytest.mark.parametrize("swing_hz", [0.5, 0.7, 1.0])
+@pytest.mark.parametrize("extent_cents", [30.0, 50.0, 80.0])
+def test_vibrato_does_not_hide_a_slow_swing(swing_hz: float, extent_cents: float) -> None:
+    swing = track_wave(swing_hz, 100.0, 0.0, 5.0)
+    for phase in [*np.arange(0, 1, 0.125), 0.15]:
+        wobble = pitch_stability_cents(
+            split_track(swing + track_wave(6.0, extent_cents, phase, 5.0)), HOP_S
+        )
+        assert wobble is not None and wobble > 50.0, phase
+
+
+def test_swing_with_wide_vibrato_is_unstable_through_the_analyzer() -> None:
+    metrics = sing(wave(0.7, 100.0, 5.0) + wave(6.0, 80.0, 5.0))
+
+    assert metrics.pitch_stability_cents is not None
+    assert "unstable_pitch" in tags(metrics)
+    assert "short_sustain" not in tags(metrics)
+
+
+@pytest.mark.parametrize("note_s", [0.35, 0.5])
+@pytest.mark.parametrize(
+    "semitones",
+    [[0, 2, 4, 2, 0, 2, 4, 2, 0], [0, 2, 4, 5, 7, 9, 11, 12]],
+    ids=["up_and_down", "major_scale"],
+)
+def test_legato_melody_has_as_many_notes_as_were_sung(
+    semitones: list[int], note_s: float
+) -> None:
+    step = int(SAMPLE_RATE * HOP_S)
+
+    assert len(split_track(melody(semitones, note_s)[::step])) == len(semitones)
