@@ -28,15 +28,17 @@
 
 CREP… 대신 **pYIN**으로 f0 추출(ADR-004), confidence 필터.
 
-| 지표                           | 정의                                       |
-| ------------------------------ | ------------------------------------------ |
-| pitch_stability_cents          | 지속음 피치 표준편차(cents), 낮을수록 안정 |
-| vibrato_rate_hz / extent_cents | 비브라토 주기 / 진폭                       |
-| f0_min_hz / f0_max_hz          | 음역(robust min/max)                       |
-| voiced_ratio                   | 발성 프레임 비율                           |
-| dynamic_range_db               | 다이내믹스 폭                              |
-| longest_sustain_s              | 최장 지속 발성                             |
-| duration_s                     | 세션 길이                                  |
+| 지표                           | 정의                                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| pitch_stability_cents          | 0.5초 이상 이어진 음마다 직선 추세를 뺀 표준편차(cents)를 구해 길이로 가중한 중앙값. 낮을수록 안정, 그런 음이 없으면 null |
+| vibrato_rate_hz / extent_cents | 비브라토 주기 / 진폭                                                                                                      |
+| f0_min_hz / f0_max_hz          | 음역(robust min/max)                                                                                                      |
+| voiced_ratio                   | 발성 프레임 비율                                                                                                          |
+| dynamic_range_db               | 다이내믹스 폭                                                                                                             |
+| longest_sustain_s              | 한 음 안에서 음높이 폭이 220센트를 넘지 않고 이어진 가장 긴 시간                                                          |
+| duration_s                     | 세션 길이                                                                                                                 |
+
+`pitch_stability_cents`와 `longest_sustain_s`의 정의는 `analyzer_version` `pyin-2`부터다. `pyin-1` 값은 계산 방법이 달라 비교하지 않는다. 바꾼 이유와 한계는 [ADR-004](./adr/ADR-004-audio-pitch-extraction.md#음-단위-지표-2026-12-29-pyin-2)에 있다.
 
 지표 → 임계값 규칙 → `weakness_flags`(예: `unstable_sustain`, `high_range_regression`) → RAG 검색 쿼리 입력.
 

@@ -5,11 +5,23 @@ Redis Streams `analysis:jobs` consumer group으로 작업을 읽고, GCS/fake-gc
 `session_metrics`에 저장합니다.
 
 피치 지표는 16kHz mono로 정규화한 뒤 `PitchExtractor` 포트 뒤의 pYIN 구현으로
-산출합니다. 모든 분석 행은 `analyzer_version='pyin-1'`를 저장합니다.
+산출합니다. 모든 분석 행은 `analyzer_version='pyin-2'`를 저장합니다.
 `dynamic_range_st`는 Postgres generated column이므로 워커가 쓰지 않습니다.
 
 배포 순서: 신규 워커는 `session_metrics` 신규 컬럼에 INSERT 하므로
 `AddPitchMetrics` 마이그레이션을 먼저 적용한 뒤 워커를 배포해야 합니다.
+
+## 흔들림과 지속 시간
+
+`worker_audio/notes.py`가 음높이 곡선을 음 단위로 나눈 뒤 두 지표를 계산합니다.
+
+- `pitch_stability_cents`: 0.5초 이상인 음마다 직선 추세를 뺀 표준편차를 구하고,
+  길이로 가중한 중앙값을 저장합니다. 그런 음이 없으면 null입니다.
+- `longest_sustain_s`: 한 음 안에서 음높이 폭이 220센트를 넘지 않은 가장 긴 시간입니다.
+
+`pyin-1`은 이웃한 16ms 프레임의 차이로 두 값을 계산했습니다. 정의가 다르므로 `pyin-1`과
+`pyin-2`의 값은 서로 비교할 수 없습니다. 이미 저장된 행은 다시 계산하지 않습니다.
+바꾼 이유와 한계는 [ADR-004](../docs/adr/ADR-004-audio-pitch-extraction.md#음-단위-지표-2026-12-29-pyin-2)에 있습니다.
 
 ## 설치
 
