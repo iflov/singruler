@@ -116,8 +116,11 @@ def test_embedding_rejects_wrong_dimension_and_missing_vectors(server) -> None:
         b'{"embeddings": [[0.6, NaN]]}',
         b'{"embeddings": [[0.6, 1' + b"0" * 400 + b"]]}",
         b"[" * 200_000,
+        b'{"embeddings": [[0, 0.0]]}',
+        '{"embeddings": [[0.6, 0.8]]}'.encode("utf-16"),
+        '{"embeddings": [[0.6, 0.8]]}'.encode("utf-16-le"),
     ],
-    ids=["cut", "not-utf8", "empty", "array", "null-vector", "text-vector", "null-number", "nan", "huge-integer", "deep"],
+    ids=["cut", "not-utf8", "empty", "array", "null-vector", "text-vector", "null-number", "nan", "huge-integer", "deep", "zero-vector", "utf16", "utf16-no-bom"],
 )
 def test_unusable_reply_received_in_full_is_permanent(server, reply: bytes) -> None:
     server.reply = reply

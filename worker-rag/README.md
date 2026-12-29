@@ -73,7 +73,7 @@ docker compose run --rm --no-deps worker-rag python -m worker_rag.dlq 1767000000
 docker compose run --rm --no-deps worker-rag python -m worker_rag.dlq 1767000000000-0 --execute
 ```
 
-`failedReason`이 원인을 알려 준다.
+`failedReason`으로 실패의 종류를 알 수 있다.
 
 - `model_not_found` — `ollama pull`로 모델을 받거나 모델 이름을 고친다. 모델이 있는데도 나오면 `WORKER_RAG_OLLAMA_URL`에 `/v1` 같은 경로가 붙었는지 본다.
 - `invalid_response` — 모델이 쓸 수 없는 답을 냈다. 같은 설정이면 같은 결과가 나오기 쉬우니 워커 로그를 먼저 본다. `done_reason=length`면 답이 길이 제한에서 잘린 것이다.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from worker_rag.generation import parse_generation_payload
+from worker_rag.models import PermanentJobError
 
 
 def test_parses_plain_json_object() -> None:
@@ -39,6 +40,13 @@ def test_coerces_non_string_chunk_ids_to_strings() -> None:
 def test_rejects_invalid_json() -> None:
     with pytest.raises(ValueError, match="valid JSON"):
         parse_generation_payload("not json at all")
+
+
+@pytest.mark.parametrize("text", ["[" * 200_000, "1" * 5000], ids=["deep", "long-integer"])
+def test_json_that_python_cannot_load_is_an_invalid_response(text: str) -> None:
+    with pytest.raises(PermanentJobError, match="valid JSON") as caught:
+        parse_generation_payload(text)
+    assert caught.value.reason == "invalid_response"
 
 
 def test_rejects_missing_fields() -> None:

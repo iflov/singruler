@@ -82,7 +82,8 @@ def post_ollama(base_url: str, path: str, payload: dict[str, Any], *, timeout_s:
             f"Ollama {path} returned 404: {detail}", reason="model_not_found"
         ) from error
     try:
-        body = json.loads(raw)
+        # Decoded first: given bytes, json.loads would also accept UTF-16 and UTF-32.
+        body = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as error:  # bad JSON, bad UTF-8 or too deeply nested
         if not complete:
             raise ConnectionError(f"Ollama {path} reply may have been cut: {error}") from error
@@ -120,7 +121,7 @@ class OllamaEmbedding:
         for embedding in embeddings:
             if not _is_vector(embedding):
                 raise PermanentJobError(
-                    "Ollama must return each embedding as a list of finite numbers",
+                    "Ollama must return each embedding as a non-zero list of finite numbers",
                     reason="invalid_response",
                 )
             ensure_embedding_dim(embedding, self.expected_dim)
@@ -146,7 +147,8 @@ def build_embedding_port(config: WorkerConfig) -> EmbeddingPort:
 
 def _is_vector(value: object) -> bool:
     try:
-        return isinstance(value, list) and all(
+        # A zero vector has no direction, so every similarity to it is NaN.
+        return isinstance(value, list) and any(value) and all(
             type(item) in (int, float) and math.isfinite(item) for item in value
         )
     except OverflowError:  # an integer too large for a float

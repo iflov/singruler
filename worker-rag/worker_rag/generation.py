@@ -142,7 +142,7 @@ def parse_generation_payload(text: str) -> GenerationResult:
     cleaned = _strip_json_fence(text)
     try:
         payload = json.loads(cleaned)
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:  # bad JSON, too long an integer or too deep
         raise PermanentJobError(
             f"Generation response was not valid JSON: {error}", reason="invalid_response"
         ) from error
