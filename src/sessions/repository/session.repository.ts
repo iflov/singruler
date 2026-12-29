@@ -8,8 +8,10 @@ import { Session } from '../entities/session.entity';
 interface CreatePendingSessionInput {
   contentType: string;
   id: string;
+  memo: string | null;
   objectKey: string;
   originalFilename: string;
+  songTitle: string | null;
   userId: string;
 }
 
@@ -29,8 +31,10 @@ export class SessionRepository {
     return this.sessions.create({
       contentType: input.contentType,
       id: input.id,
+      memo: input.memo,
       objectKey: input.objectKey,
       originalFilename: input.originalFilename,
+      songTitle: input.songTitle,
       status: 'pending',
       userId: input.userId,
     });

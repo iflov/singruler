@@ -175,9 +175,17 @@ def test_timeout_kills_and_reaps_decoder(tmp_path, monkeypatch):
 
     pid_file = fake_ffmpeg(tmp_path, monkeypatch, "time.sleep(60)\n")
     monkeypatch.setattr(decoder, "DECODE_TIMEOUT_S", 1.0)
-    with pytest.raises(ValueError, match="Audio decoding timed out"):
-        analyze_audio_bytes((FIXTURES / "tone-stereo-44100.m4a").read_bytes())
+    with pytest.raises(ValueError, match="Audio decoding timed out") as exc:
+        analyze_audio_bytes(b"invalid audio")
+    assert not hasattr(exc.value, "failure_reason")
     assert_process_reaped(pid_file)
+
+
+def test_decoder_killed_by_signal_is_retryable(tmp_path, monkeypatch):
+    fake_ffmpeg(tmp_path, monkeypatch, "os.kill(os.getpid(), 9)\n")
+    with pytest.raises(ValueError, match="FFmpeg exited with signal 9") as exc:
+        analyze_audio_bytes(b"invalid audio")
+    assert not hasattr(exc.value, "failure_reason")
 
 
 def test_output_limit_kills_decoder_before_eof(tmp_path, monkeypatch):

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from worker_audio.config import ANALYZER_VERSION
-from worker_audio.db import mark_failed, save_metrics_and_flags
+from worker_audio.db import mark_failed, mark_processing, save_metrics_and_flags
 from worker_audio.processor import AudioMetrics, PITCH_METRIC_DB_COLUMNS
 from worker_audio.rules import WeaknessFlag
 
@@ -162,6 +162,7 @@ def test_save_metrics_and_flags_upsert_overwrites_new_pitch_columns(
 
     status_sql, status_params = recorder.statements[3]
     assert "status = 'analyzed'" in status_sql
+    assert "failure_reason = NULL" in status_sql
     assert status_params == ("session-id",)
 
     receipt_sql, receipt_params = recorder.statements[4]
@@ -216,11 +217,26 @@ def test_mark_failed_never_overwrites_an_already_analyzed_session(
     monkeypatch.setattr("worker_audio.db.psycopg.connect", lambda _dsn: recorder)
     config = type("Config", (), {"pg_dsn": "postgresql://example"})()
 
-    mark_failed(config, "session-1")
+    mark_failed(config, "session-1", "processing_failed")
 
     sql, params = recorder.statements[0]
     normalized = " ".join(sql.split())
     # A duplicate outbox delivery that exhausts its retries must not roll a
     # session that already produced metrics back to 'failed'.
     assert "status <> 'analyzed'" in normalized
+    assert "failure_reason = %s" in normalized
+    assert params == ("processing_failed", "session-1")
+
+
+def test_mark_processing_never_overwrites_an_already_analyzed_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = RecordingConnection()
+    monkeypatch.setattr("worker_audio.db.psycopg.connect", lambda _dsn: recorder)
+    config = type("Config", (), {"pg_dsn": "postgresql://example"})()
+
+    mark_processing(config, "session-1")
+
+    sql, params = recorder.statements[0]
+    assert "status <> 'analyzed'" in sql
     assert params == ("session-1",)

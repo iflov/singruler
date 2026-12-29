@@ -8,6 +8,7 @@ export interface TrendPointResponse {
   analyzerVersion: string | null;
   recordedAt: string;
   sessionId: string;
+  songTitle: string | null;
   value: number;
 }
 
@@ -28,6 +29,7 @@ export class TrendsService {
       analyzerVersion: row.analyzerVersion,
       recordedAt: toIsoString(row.recordedAt),
       sessionId: row.sessionId,
+      songTitle: row.songTitle,
       value: Number(row.value),
     }));
 

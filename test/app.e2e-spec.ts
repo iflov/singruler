@@ -19,6 +19,7 @@ import {
   type OAuthProfile,
   type OAuthProvider,
 } from '../src/auth/oauth/oauth-provider.port';
+import { AddSessionDetails1782379900000 } from '../src/database/migrations/1782379900000-AddSessionDetails';
 
 interface HeaderResponse {
   headers: Record<string, string | string[] | undefined>;
@@ -75,6 +76,7 @@ class FakeOAuthProvider implements OAuthProvider {
 
 const analysisStream = process.env.ANALYSIS_STREAM ?? `analysis:jobs:e2e:${process.pid}`;
 const analysisGroup = process.env.ANALYSIS_GROUP ?? `audio-workers-e2e-${process.pid}`;
+const analysisDlq = `analysis:dlq:e2e:${process.pid}`;
 const feedbackStream = process.env.FEEDBACK_STREAM ?? `feedback:jobs:e2e:${process.pid}`;
 const ragAdminEmail = 'feedback-admin@example.com';
 process.env.ANALYSIS_STREAM = analysisStream;
@@ -162,11 +164,14 @@ function zeroVectorLiteral(dim = 1024): string {
   return `[${Array.from({ length: dim }, () => '0').join(',')}]`;
 }
 
-function runWorkerOnce(): Promise<{ code: number | null; output: string }> {
+function runWorkerOnce(
+  env: NodeJS.ProcessEnv = {},
+): Promise<{ code: number | null; output: string }> {
   const worker = spawn(resolvePythonBin(), ['-m', 'worker_audio'], {
     cwd: join(process.cwd(), 'worker-audio'),
     env: {
       ...process.env,
+      ANALYSIS_DLQ_STREAM: analysisDlq,
       ANALYSIS_GROUP: analysisGroup,
       ANALYSIS_STREAM: analysisStream,
       GCS_BUCKET: fakeGcsBucket,
@@ -178,6 +183,7 @@ function runWorkerOnce(): Promise<{ code: number | null; output: string }> {
       WORKER_BLOCK_MS: '15000',
       WORKER_METRICS_PORT: '0',
       WORKER_ONCE: 'true',
+      ...env,
     },
   });
 
@@ -327,6 +333,7 @@ describe('AppController (e2e)', () => {
     dynamicRangeSource?: { f0MaxHz: number; f0MinHz: number };
     longestSustainS?: number;
     pitchStabilityCents?: number;
+    songTitle?: string;
     userId: string;
     voicedFrameCount?: number;
     voicedRatio?: number;
@@ -339,15 +346,17 @@ describe('AppController (e2e)', () => {
     await dataSource.query(
       `
         INSERT INTO sessions (
-          id, user_id, object_key, original_filename, content_type, status, created_at, updated_at
+          id, user_id, object_key, original_filename, content_type, status, created_at, updated_at,
+          song_title
         )
-        VALUES ($1, $2, $3, 'seed.wav', 'audio/wav', 'analyzed', $4, $4)
+        VALUES ($1, $2, $3, 'seed.wav', 'audio/wav', 'analyzed', $4, $4, $5)
       `,
       [
         sessionId,
         values.userId,
         `users/${values.userId}/sessions/${sessionId}/seed.wav`,
         values.createdAt,
+        values.songTitle ?? null,
       ],
     );
     await dataSource.query(
@@ -808,12 +817,14 @@ describe('AppController (e2e)', () => {
       analyzerVersion: 'pyin-2',
       createdAt: new Date('2026-01-02T00:00:00.000Z'),
       pitchStabilityCents: 1.25,
+      songTitle: '여름밤',
       userId: owner.userId,
     });
     const otherSessionId = await seedAnalyzedSession({
       analyzerVersion: 'pyin-1',
       createdAt: new Date('2026-01-03T00:00:00.000Z'),
       pitchStabilityCents: 99,
+      songTitle: '다른 사람의 곡',
       userId: otherWithSession.userId,
     });
 
@@ -836,6 +847,16 @@ describe('AppController (e2e)', () => {
     expect(listedSessionIds).toEqual([newerSessionId, olderSessionId]);
     expect(listedSessionIds).not.toContain(otherSessionId);
     expect(sessionsResponse.body.data.items[0].metric.analyzerVersion).toBe('pyin-2');
+    expect(sessionsResponse.body.data.items[0]).toMatchObject({
+      failureReason: null,
+      memo: null,
+      songTitle: '여름밤',
+    });
+    expect(sessionsResponse.body.data.items[1]).toMatchObject({
+      failureReason: null,
+      memo: null,
+      songTitle: null,
+    });
 
     const trendsResponse = await request(baseUrl)
       .get('/v1/trends?metric=pitch_stability_cents')
@@ -850,11 +871,13 @@ describe('AppController (e2e)', () => {
           {
             analyzerVersion: 'pyin-1',
             sessionId: olderSessionId,
+            songTitle: null,
             value: 2.5,
           },
           {
             analyzerVersion: 'pyin-2',
             sessionId: newerSessionId,
+            songTitle: '여름밤',
             value: 1.25,
           },
         ],
@@ -1132,7 +1155,12 @@ describe('AppController (e2e)', () => {
     const uploadUrlResponse = await request(baseUrl)
       .post('/v1/sessions/upload-url')
       .set('Authorization', `Bearer ${owner.accessToken}`)
-      .send({ contentType: 'audio/wav', filename: 'sine.wav' })
+      .send({
+        contentType: 'audio/wav',
+        filename: 'sine.wav',
+        memo: '  두 번째 녹음  ',
+        songTitle: '  <b>여름밤</b>  ',
+      })
       .expect(201);
 
     expect(uploadUrlResponse.body).toMatchObject({
@@ -1172,7 +1200,10 @@ describe('AppController (e2e)', () => {
     expect(confirmResponse.body).toMatchObject({
       code: 200,
       data: {
+        failureReason: null,
         id: sessionId,
+        memo: '두 번째 녹음',
+        songTitle: '<b>여름밤</b>',
         status: 'uploaded',
         weaknessFlags: [],
       },
@@ -1195,7 +1226,9 @@ describe('AppController (e2e)', () => {
     expect(getResponse.body).toMatchObject({
       code: 200,
       data: {
+        failureReason: null,
         id: sessionId,
+        memo: '두 번째 녹음',
         metric: {
           analyzerVersion: 'pyin-1',
           durationS: expect.any(Number),
@@ -1207,6 +1240,7 @@ describe('AppController (e2e)', () => {
           voicedFrameCount: expect.any(Number),
           voicedRatio: expect.any(Number),
         },
+        songTitle: '<b>여름밤</b>',
         status: 'analyzed',
       },
       message: 'ok',
@@ -1244,4 +1278,172 @@ describe('AppController (e2e)', () => {
       data: null,
     });
   });
+
+  it('replays the session details migration around a row from the old schema', async () => {
+    const owner = await registerAndLogin('migration-owner');
+    const migration = new AddSessionDetails1782379900000();
+    const runner = dataSource.createQueryRunner();
+    const sessionId = randomUUID();
+    const columnsSql = `
+      SELECT column_name, character_maximum_length, is_nullable
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'sessions'
+        AND column_name IN ('song_title', 'memo', 'failure_reason')
+      ORDER BY column_name
+    `;
+    const expectedColumns = [
+      { character_maximum_length: 32, column_name: 'failure_reason', is_nullable: 'YES' },
+      { character_maximum_length: 200, column_name: 'memo', is_nullable: 'YES' },
+      { character_maximum_length: 100, column_name: 'song_title', is_nullable: 'YES' },
+    ];
+
+    await runner.connect();
+    await runner.startTransaction();
+    try {
+      await migration.down(runner);
+      await runner.query(
+        `INSERT INTO sessions (id, user_id, object_key, status) VALUES ($1, $2, $3, 'pending')`,
+        [sessionId, owner.userId, `migration/${sessionId}`],
+      );
+      await migration.up(runner);
+      expect(await runner.query(columnsSql)).toEqual(expectedColumns);
+      await migration.down(runner);
+      expect(await runner.query(columnsSql)).toEqual([]);
+      await migration.up(runner);
+      expect(await runner.query(columnsSql)).toEqual(expectedColumns);
+      expect(
+        await runner.query(
+          'SELECT status, song_title, memo, failure_reason FROM sessions WHERE id = $1',
+          [sessionId],
+        ),
+      ).toEqual([{ failure_reason: null, memo: null, song_title: null, status: 'pending' }]);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+  });
+
+  it('finishes an over-limit upload on its first delivery and clears the reason on a successful replay', async () => {
+    await redis.del(analysisStream);
+    await ensureAnalysisGroup();
+    const owner = await registerAndLogin('failure-owner');
+    const { body } = await request(baseUrl)
+      .post('/v1/sessions/upload-url')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ contentType: 'audio/wav', filename: 'sine.wav', memo: '   ' })
+      .expect(201);
+    const { maxBytes, objectKey, sessionId, uploadUrl } = body.data as {
+      maxBytes: number;
+      objectKey: string;
+      sessionId: string;
+      uploadUrl: string;
+    };
+    const uploaded = await fetch(uploadUrl, {
+      body: new Uint8Array(createSineWavBuffer(2)),
+      headers: {
+        'content-type': 'audio/wav',
+        'x-goog-content-length-range': `1,${maxBytes}`,
+        'x-goog-if-generation-match': '0',
+      },
+      method: 'PUT',
+    });
+    expect(uploaded.ok).toBe(true);
+    await request(baseUrl)
+      .post('/v1/sessions')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ sessionId })
+      .expect(200);
+    await waitForStreamLength(redis, analysisStream, 1);
+    const first = await runWorkerOnce({ MAX_AUDIO_DURATION_S: '1' });
+    expect(first).toMatchObject({ code: 0, output: expect.stringContaining('audio_too_long') });
+    expect(await redis.xlen(analysisStream)).toBe(0);
+    expect(await redis.xlen(analysisDlq)).toBe(0);
+    const getSession = () =>
+      request(baseUrl)
+        .get(`/v1/sessions/${sessionId}`)
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .expect(200);
+    expect((await getSession()).body).toMatchObject({
+      code: 200,
+      data: {
+        failureReason: 'audio_too_long',
+        id: sessionId,
+        memo: null,
+        songTitle: null,
+        status: 'failed',
+      },
+      message: 'ok',
+    });
+
+    await redis.xadd(analysisStream, '*', 'sessionId', sessionId, 'objectKey', objectKey);
+    const replay = await runWorkerOnce();
+    expect(replay).toMatchObject({ code: 0, output: expect.stringContaining('Analyzed session') });
+    expect((await getSession()).body.data).toMatchObject({
+      failureReason: null,
+      status: 'analyzed',
+    });
+  });
+
+  it.each([false, true])(
+    'retries unavailable storage and records the final failure (already analyzed: %s)',
+    async (alreadyAnalyzed) => {
+      await redis.del(analysisStream, analysisDlq);
+      await ensureAnalysisGroup();
+      const owner = await registerAndLogin('retry-owner');
+      let sessionId: string;
+      if (alreadyAnalyzed) {
+        sessionId = await seedAnalyzedSession({ createdAt: new Date(), userId: owner.userId });
+      } else {
+        const response = await request(baseUrl)
+          .post('/v1/sessions/upload-url')
+          .set('Authorization', `Bearer ${owner.accessToken}`)
+          .send({ contentType: 'audio/wav', filename: 'not-uploaded.wav' })
+          .expect(201);
+        sessionId = response.body.data.sessionId as string;
+      }
+
+      const getSession = () =>
+        request(baseUrl)
+          .get(`/v1/sessions/${sessionId}`)
+          .set('Authorization', `Bearer ${owner.accessToken}`)
+          .expect(200);
+      await redis.xadd(
+        analysisStream,
+        '*',
+        'sessionId',
+        sessionId,
+        'objectKey',
+        `missing/${sessionId}.wav`,
+      );
+      const first = await runWorkerOnce();
+      expect(first).toMatchObject({
+        code: 1,
+        output: expect.stringContaining('Failed to analyze session'),
+      });
+      expect((await getSession()).body.data).toMatchObject({
+        failureReason: null,
+        status: alreadyAnalyzed ? 'analyzed' : 'processing',
+      });
+      expect((await redis.xpending(analysisStream, analysisGroup))[0]).toBe(1);
+      expect(await redis.xlen(analysisDlq)).toBe(0);
+
+      const exhausted = await runWorkerOnce({
+        ANALYSIS_MAX_RETRIES: '1',
+        XAUTOCLAIM_MIN_IDLE_MS: '0',
+      });
+      expect(exhausted).toMatchObject({
+        code: 0,
+        output: expect.stringContaining('after 2 deliveries'),
+      });
+      expect(await redis.xlen(analysisStream)).toBe(0);
+      const deadLetters = await redis.xrange(analysisDlq, '-', '+');
+      expect(deadLetters.map(([, fields]) => parseStreamFields(fields))).toEqual([
+        expect.objectContaining({ failedReason: 'max_retries_exceeded', sessionId }),
+      ]);
+      expect((await getSession()).body.data).toMatchObject({
+        failureReason: alreadyAnalyzed ? null : 'processing_failed',
+        status: alreadyAnalyzed ? 'analyzed' : 'failed',
+      });
+    },
+  );
 });

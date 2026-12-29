@@ -10,6 +10,8 @@ import time
 
 import numpy as np
 
+from .errors import AudioInputError
+
 
 DECODE_SAMPLE_RATE = 48_000
 DECODE_TIMEOUT_S = 30.0
@@ -18,7 +20,7 @@ _PCM_DTYPE = np.dtype("<f4")
 
 def decode_audio_bytes(audio_bytes: bytes, max_duration_s: float) -> tuple[np.ndarray, int]:
     if not audio_bytes:
-        raise ValueError("Audio input is empty")
+        raise AudioInputError("audio_unreadable", "Audio input is empty")
     if not math.isfinite(max_duration_s) or max_duration_s < 0:
         raise ValueError("Maximum audio duration must be finite and nonnegative")
     max_bytes = math.floor(max_duration_s * DECODE_SAMPLE_RATE) * _PCM_DTYPE.itemsize
@@ -53,8 +55,12 @@ def decode_audio_bytes(audio_bytes: bytes, max_duration_s: float) -> tuple[np.nd
                     process.kill()
                 process.wait()
 
+    if process.returncode < 0:
+        raise ValueError(f"FFmpeg exited with signal {-process.returncode}")
     if process.returncode != 0 or not pcm or len(pcm) % _PCM_DTYPE.itemsize:
-        raise ValueError("Cannot decode audio: invalid input or no supported audio track")
+        raise AudioInputError(
+            "audio_unreadable", "Cannot decode audio: invalid input or no supported audio track",
+        )
     return np.frombuffer(pcm, dtype=_PCM_DTYPE).reshape(-1, 1), DECODE_SAMPLE_RATE
 
 
@@ -77,7 +83,9 @@ def _read_bounded_pcm(
                 break
             output.extend(chunk)
             if len(output) > max_bytes:
-                raise ValueError(f"Audio duration exceeds {max_duration_s:g} seconds")
+                raise AudioInputError(
+                    "audio_too_long", f"Audio duration exceeds {max_duration_s:g} seconds",
+                )
     try:
         process.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as error:

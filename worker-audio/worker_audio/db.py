@@ -4,6 +4,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from .config import WorkerConfig
+from .errors import FailureReason
 from .processor import AudioMetrics
 from .rules import WeaknessFlag
 
@@ -11,7 +12,11 @@ from .rules import WeaknessFlag
 def mark_processing(config: WorkerConfig, session_id: str) -> None:
     with psycopg.connect(config.pg_dsn) as conn:
         conn.execute(
-            "UPDATE sessions SET status = 'processing', updated_at = now() WHERE id = %s",
+            """
+            UPDATE sessions
+            SET status = 'processing', updated_at = now()
+            WHERE id = %s AND status <> 'analyzed'
+            """,
             (session_id,),
         )
 
@@ -28,7 +33,11 @@ def save_metrics_and_flags(
             _save_metrics_in_tx(conn, session_id, metrics)
             save_weakness_flags(session_id, flags, conn)
             conn.execute(
-                "UPDATE sessions SET status = 'analyzed', updated_at = now() WHERE id = %s",
+                """
+                UPDATE sessions
+                SET status = 'analyzed', failure_reason = NULL, updated_at = now()
+                WHERE id = %s
+                """,
                 (session_id,),
             )
             if outbox_id is not None:
@@ -122,15 +131,15 @@ def save_weakness_flags(
         )
 
 
-def mark_failed(config: WorkerConfig, session_id: str) -> None:
+def mark_failed(config: WorkerConfig, session_id: str, reason: FailureReason) -> None:
     with psycopg.connect(config.pg_dsn) as conn:
         # A duplicate delivery that exhausts its retries must not roll a session
         # that already produced metrics back to 'failed'.
         conn.execute(
             """
             UPDATE sessions
-            SET status = 'failed', updated_at = now()
+            SET status = 'failed', failure_reason = %s, updated_at = now()
             WHERE id = %s AND status <> 'analyzed'
             """,
-            (session_id,),
+            (reason, session_id),
         )

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+from io import BytesIO
 from typing import Mapping
 import multiprocessing
 import os
+import shutil
 from uuid import uuid4
+import wave
 
 import pytest
 from redis import Redis
@@ -170,10 +173,10 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
         delivery_count=4,
     )
     processed: list[str] = []
-    failed_sessions: list[str] = []
+    failed_sessions: list[tuple[str, str]] = []
     monkeypatch.setattr(
         "worker_audio.__main__.mark_failed",
-        lambda _config, session_id: failed_sessions.append(session_id),
+        lambda _config, session_id, reason: failed_sessions.append((session_id, reason)),
     )
     monkeypatch.setattr(
         "worker_audio.__main__.process_message",
@@ -182,7 +185,7 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
 
     assert process_pending(redis, make_config(max_retries=3)) == 1
     assert processed == []
-    assert failed_sessions == ["session-2"]
+    assert failed_sessions == [("session-2", "processing_failed")]
     assert redis.acked == [("analysis:jobs", "audio-workers", "1782379900000-1")]
     assert redis.deleted == [("analysis:jobs", "1782379900000-1")]
     assert redis.transactions == [[
@@ -264,6 +267,104 @@ def test_transient_failure_stays_retryable_instead_of_marking_session_failed(
 
     assert redis.acked == []
     assert redis.deleted == []
+
+
+def oversized_wav() -> bytes:
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(b"\x00\x00" * 16000)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "audio,reason",
+    [
+        (oversized_wav(), "audio_too_long"),
+        (b"", "audio_unreadable"),
+        pytest.param(
+            b"corrupt audio", "audio_unreadable",
+            marks=pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg not installed"),
+        ),
+        pytest.param(
+            (Path(__file__).parent / "fixtures" / "no-audio.mp4").read_bytes(), "audio_unreadable",
+            marks=pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg not installed"),
+        ),
+    ],
+    ids=["too-long", "empty", "corrupt", "no-audio-track"],
+)
+def test_permanent_input_error_finishes_on_first_delivery(monkeypatch, audio, reason):
+    redis = FakeRedis()
+    config = replace(make_config(), max_audio_duration_s=1)
+    failures = []
+    monkeypatch.setattr("worker_audio.__main__.mark_processing", lambda *_: None)
+    monkeypatch.setattr("worker_audio.processor.download_object", lambda *_: audio)
+    monkeypatch.setattr("worker_audio.__main__.mark_failed", lambda _, *args: failures.append(args))
+
+    process_message(redis, config, "1-0", {"sessionId": "session-1", "objectKey": "audio"})
+
+    assert failures == [("session-1", reason)]
+    assert redis.dlq_entries == []
+    assert redis.transactions == [[
+        ("xack", "analysis:jobs", "audio-workers", "1-0"),
+        ("xdel", "analysis:jobs", "1-0"),
+    ]]
+
+
+def test_database_failure_recording_input_error_leaves_job_pending(monkeypatch):
+    redis = FakeRedis()
+    config = replace(make_config(), worker_once=False)
+    monkeypatch.setattr("worker_audio.__main__.mark_processing", lambda *_: None)
+    monkeypatch.setattr("worker_audio.processor.download_object", lambda *_: b"")
+
+    def unavailable(*_):
+        raise OSError("database unavailable")
+
+    monkeypatch.setattr("worker_audio.__main__.mark_failed", unavailable)
+    process_message(redis, config, "1-0", {"sessionId": "session-1", "objectKey": "audio"})
+
+    assert redis.transactions == []
+    assert redis.dlq_entries == []
+
+
+def test_libsndfile_read_error_marks_input_unreadable(monkeypatch):
+    import soundfile as sf
+
+    redis = FakeRedis()
+    config = replace(make_config(), max_audio_duration_s=3)
+    failures = []
+    monkeypatch.setattr("worker_audio.__main__.mark_processing", lambda *_: None)
+    monkeypatch.setattr("worker_audio.processor.download_object", lambda *_: oversized_wav())
+    monkeypatch.setattr("worker_audio.__main__.mark_failed", lambda _, *args: failures.append(args))
+
+    def malformed(*_, **__):
+        raise sf.LibsndfileError(3)
+
+    monkeypatch.setattr(sf.SoundFile, "read", malformed)
+    process_message(redis, config, "1-0", {"sessionId": "session-1", "objectKey": "audio"})
+
+    assert failures == [("session-1", "audio_unreadable")]
+    assert redis.deleted == [("analysis:jobs", "1-0")]
+    assert redis.dlq_entries == []
+
+
+def test_missing_ffmpeg_leaves_job_pending(monkeypatch):
+    redis = FakeRedis()
+    config = replace(make_config(), worker_once=False)
+    monkeypatch.setattr("worker_audio.__main__.mark_processing", lambda *_: None)
+    monkeypatch.setattr("worker_audio.processor.download_object", lambda *_: b"corrupt audio")
+    monkeypatch.setattr(
+        "worker_audio.__main__.mark_failed",
+        lambda *_: pytest.fail("missing FFmpeg must remain retryable"),
+    )
+    monkeypatch.setenv("PATH", "")
+
+    process_message(redis, config, "1-0", {"sessionId": "session-1", "objectKey": "audio"})
+
+    assert redis.transactions == []
+    assert redis.dlq_entries == []
 
 
 def test_main_reclaims_pending_before_blocking_read() -> None:

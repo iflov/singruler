@@ -51,10 +51,13 @@ export interface WeaknessFlagResponse {
 export interface SessionResponse {
   contentType: string | null;
   createdAt: string;
+  failureReason: string | null;
   id: string;
+  memo: string | null;
   metric: SessionMetricResponse | null;
   objectKey: string;
   originalFilename: string | null;
+  songTitle: string | null;
   status: Session['status'];
   updatedAt: string;
   weaknessFlags: WeaknessFlagResponse[];
@@ -84,8 +87,10 @@ export class SessionsService {
     const session = this.sessions.createPending({
       contentType: dto.contentType,
       id: sessionId,
+      memo: dto.memo ?? null,
       objectKey,
       originalFilename: dto.filename,
+      songTitle: dto.songTitle ?? null,
       userId,
     });
 
@@ -193,13 +198,16 @@ export class SessionsService {
     return {
       contentType: session.contentType,
       createdAt: toIsoString(session.createdAt),
+      failureReason: session.failureReason,
       id: session.id,
+      memo: session.memo,
       metric:
         session.metric === undefined || session.metric === null
           ? null
           : this.toMetricResponse(session.metric),
       objectKey: session.objectKey,
       originalFilename: session.originalFilename,
+      songTitle: session.songTitle,
       status: session.status,
       updatedAt: toIsoString(session.updatedAt),
       weaknessFlags: (session.weaknessFlags ?? [])

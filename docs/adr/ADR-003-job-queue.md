@@ -68,6 +68,10 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 
 ### 바로 DLQ로 가는 실패 (2026-12-29, SR-42)
 
+오디오 입력을 읽을 수 없거나 길이 제한을 넘으면 첫 시도에서 세션을 `failed`로
+기록하고 ACK 및 삭제한다. 이 경우 DLQ는 사용하지 않는다(SR-62). 저장소, DB,
+디코더 실행 오류는 재시도하며, 한도를 다 쓰면 DLQ로 옮기고 `processing_failed`를 기록한다.
+
 `worker-rag`는 실패를 두 가지로 나눈다. DLQ의 `failedReason`으로 구분할 수 있다.
 
 | 실패                                                                       | 처리                      | `failedReason`         |
