@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   getFeedback: vi.fn(),
   replace: vi.fn(),
   selectedId: 'session-1',
+  signedIn: true,
   uploadAudioFile: vi.fn(),
 }));
 
@@ -21,10 +22,13 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('../../lib/auth', () => ({
-  useAuth: () => ({
-    status: 'authenticated',
-    user: { createdAt: '2026-01-01T00:00:00.000Z', email: 'user@example.com', id: 'user-1' },
-  }),
+  useAuth: () =>
+    mocks.signedIn
+      ? {
+          status: 'authenticated',
+          user: { createdAt: '2026-01-01T00:00:00.000Z', email: 'user@example.com', id: 'user-1' },
+        }
+      : { status: 'unauthenticated', user: null },
 }));
 
 vi.mock('../../lib/api', () => ({ apiFetch: mocks.apiFetch }));
@@ -93,6 +97,7 @@ describe('SessionsClient', () => {
 
   beforeEach(() => {
     mocks.selectedId = 'session-1';
+    mocks.signedIn = true;
     mocks.apiFetch.mockReset().mockResolvedValue({ items: [analyzedSession], nextCursor: null });
     mocks.getFeedback.mockReset().mockResolvedValue(feedback);
     mocks.enqueueFeedback.mockReset().mockResolvedValue({ entryId: 'entry-1', status: 'queued' });
@@ -472,6 +477,48 @@ describe('SessionsClient', () => {
       }
     },
   );
+
+  it('ignores a first request that is accepted after the user logged in again', async () => {
+    mocks.getFeedback.mockResolvedValue(null);
+    let accept: () => void = () => undefined;
+    mocks.enqueueFeedback.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve({ entryId: 'entry-1', status: 'queued' });
+        }),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = () => (
+      <QueryClientProvider client={queryClient}>
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
+      </QueryClientProvider>
+    );
+    const view = render(ui());
+    const button = await screen.findByRole('button', { name: '피드백 생성' });
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    await advance(10);
+
+    // AuthProvider clears the query cache on logout and login.
+    mocks.signedIn = false;
+    queryClient.clear();
+    view.rerender(ui());
+    mocks.getFeedback.mockResolvedValue(feedback);
+    mocks.signedIn = true;
+    view.rerender(ui());
+    await advance(100);
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+
+    const callsBefore = mocks.getFeedback.mock.calls.length;
+    accept();
+    await advance(0);
+    expect(queryClient.getQueryData(['feedback', 'session-1'])).toEqual(feedback);
+    await advance(10_000);
+    expect(mocks.getFeedback.mock.calls.length).toBe(callsBefore);
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+  });
 
   it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
     const uploaded: SessionResponse = {

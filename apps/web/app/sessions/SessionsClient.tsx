@@ -213,11 +213,9 @@ export function SessionsClient() {
       update('failed', error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
       return;
     }
-    if (previous === null) {
-      queryClient.setQueryData<FeedbackResponse | null>(['feedback', sessionId], null);
-    }
+    // Polling starts from this state. Do not touch the query cache here: the reply
+    // may arrive after the user logged out and in again.
     update('waiting');
-    await queryClient.invalidateQueries({ queryKey: ['feedback', sessionId] });
   }
 
   if (status === 'loading') {
