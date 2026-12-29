@@ -41,8 +41,8 @@ const METRIC_ROWS: Array<{
   { key: 'voicedFrameCount', label: 'Voiced frames' },
 ];
 const FEEDBACK_SLOW_MS = 2 * 60_000;
-// The RAG worker retries a failed job every 5 minutes and gives up after about 15.
-// The API does not report that failure, so waiting has to end on the client.
+// The RAG worker gives up on a failing job after about 15 minutes, or later when
+// jobs queue up behind it. The API does not report that, so the client stops here.
 const FEEDBACK_GIVE_UP_MS = 20 * 60_000;
 
 export function SessionsClient() {
@@ -124,7 +124,9 @@ export function SessionsClient() {
         return;
       }
       if (selected?.id === queuedFeedback.sessionId) {
-        setFeedbackError('피드백이 만들어지지 않아 확인을 멈췄습니다. 다시 요청해 주세요.');
+        setFeedbackError(
+          '아직 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 없으면 다시 요청해 주세요.',
+        );
       }
       setQueuedFeedback(null);
     }, remaining);

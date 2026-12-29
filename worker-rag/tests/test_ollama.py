@@ -71,6 +71,7 @@ def test_truncated_generation_is_an_error_not_feedback(server) -> None:
             context=[CHUNK], flags=[FLAG], system_prompt="system"
         )
     assert caught.value.reason == "invalid_response"
+    assert "done_reason=length" in str(caught.value)
 
 
 def test_missing_model_is_permanent_but_a_server_error_is_retried(server) -> None:

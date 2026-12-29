@@ -70,7 +70,7 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 
 | 실패                                                                    | 처리                      | `failedReason`         |
 | ----------------------------------------------------------------------- | ------------------------- | ---------------------- |
-| Ollama가 404로 답함(모델을 내려받지 않음)                               | 바로 DLQ                  | `model_not_found`      |
+| Ollama가 404로 답함(모델이 없거나 주소가 틀림)                          | 바로 DLQ                  | `model_not_found`      |
 | 모델 응답을 쓸 수 없음(잘린 JSON, 빠진 필드, 임베딩 개수나 차원이 다름) | 바로 DLQ                  | `invalid_response`     |
 | 연결 거부, 시간 초과, 그 밖의 HTTP 오류, 재색인 미완료, DB 오류         | 재시도, 한도를 넘으면 DLQ | `max_retries_exceeded` |
 
@@ -81,7 +81,9 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
   고정하지 않아 다시 시도하면 성공할 수도 있다. 이때는 아래 명령으로 다시 넣는다.
 - 워커는 한 작업의 Ollama 호출 제한 시간 합(`OLLAMA_TIMEOUT_S` × 호출 수)이
   `XAUTOCLAIM_MIN_IDLE_MS` 이상이면 시작하지 않는다. 그보다 길면 처리 중인 작업을 다른
-  consumer가 재수령해 두 번 돌 수 있다.
+  consumer가 재수령해 두 번 돌 수 있다. 이 검사는 워커가 하나이고 피드백 잡 하나를
+  처리하는 시간만 본다. 워커가 둘이면 한 번에 재수령한 묶음(`XAUTOCLAIM_COUNT`)의 뒤쪽
+  잡이 기다리다 다시 재수령될 수 있고, 재색인은 조각마다 호출하므로 더 오래 걸릴 수 있다.
 
 버린 대안:
 
@@ -91,7 +93,9 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
   필요하다. 대신 웹이 120초 뒤에도 "아직 처리 중"으로 기다리고 20분 뒤에 다시 요청하게 한다.
 
 남은 한계: API는 작업이 DLQ로 갔는지 알려 주지 않는다. 그래서 바로 DLQ로 간 작업도 웹
-사용자는 20분 동안 "처리 중"으로 본다.
+사용자는 20분 동안 "처리 중"으로 본다. 반대로 Ollama가 응답 없이 멈춘 채 잡이 여러 건
+밀리면 20분 뒤에도 워커가 처리 중일 수 있다. 그래서 웹은 실패했다고 말하지 않고 확인을
+멈췄다고만 알린다.
 
 ### 배포 순서 및 되돌리기
 
@@ -189,8 +193,8 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
 현재 Alertmanager가 없어 경보는 Prometheus 화면에만 보인다. 정상 부하에서도 큐가
 30분 동안 비지 않으면 `StreamsQueueBacklog`가 발생한다. 재시도하는 실패는 5분마다
 재수령되고 최대 재시도 설정에 따라 약 15분 뒤 DLQ로 빠질 수 있다. 바로 DLQ로 가는
-실패는 처음 처리할 때 빠진다. 이 경우 원래 큐의
-적체 경보는 발생하지 않을 수 있지만 `app_streams_dlq_length > 0`이 5분 지속되면
+실패는 처음 처리할 때 빠진다. 이 경우 원래 큐의 적체 경보는 발생하지 않을 수 있지만
+`app_streams_dlq_length > 0`이 5분 지속되면
 `StreamsDeadLetter` warning이 발생한다. 30분이 지나도 DLQ가 비어 있지 않으면 유지된다.
 
 DLQ 경보를 해소하려면 `XRANGE <dlq-stream> - + COUNT 100` 등으로 실패 이유와 원래 ID,
@@ -203,6 +207,11 @@ python -m worker_rag.dlq                  # 목록(최대 100건)
 python -m worker_rag.dlq <id>             # 넣을 항목 확인, 바꾸는 것 없음
 python -m worker_rag.dlq <id> --execute   # 다시 넣고 DLQ에서 지움
 ```
+
+k8s에서는 앞에 `kubectl -n vocal-log exec deployment/worker-rag --`를 붙인다(실제 클러스터에서
+실행해 보지 않았다). 이 명령이 없는 옛 이미지로 워커를 되돌릴 계획이면 그 전에 재투입을
+끝낸다. 재시도하는 실패를 고치지 않고 다시 넣으면 DLQ가 잠시 비어 경보가 꺼졌다가 약 15분
+뒤 다시 켜진다. 주의할 점은 `worker-rag/README.md`의 "실패한 잡 다시 넣기"에 있다.
 
 분석 작업의 DLQ에는 이런 명령이 없다. 다시 넣지 않을 항목은 운영자가 복구 또는 재처리
 결과를 확인한 것만 `XDEL <dlq-stream> <id>`로 정리한다. DLQ에 새 실패가 쌓이는지 계속 확인하며 모든 항목을 처리해 XLEN이 0이 되면

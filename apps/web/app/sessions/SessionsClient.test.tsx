@@ -154,13 +154,13 @@ describe('SessionsClient', () => {
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
   });
 
-  it('offers a new request once the worker must have given up', async () => {
+  it('stops checking and allows a new request after twenty minutes', async () => {
     await requestFeedbackWithFakeTimers();
     await advance(19 * 60_000);
     expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
 
     await advance(60_000);
-    expect(screen.getByText(/확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
 
     const callsAfter = mocks.getFeedback.mock.calls.length;

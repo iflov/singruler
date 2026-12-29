@@ -85,7 +85,15 @@ class OllamaGeneration:
         )
         message = response.get("message")
         content = message.get("content") if isinstance(message, dict) else None
-        return parse_generation_payload(content if isinstance(content, str) else "")
+        text = content if isinstance(content, str) else ""
+        try:
+            return parse_generation_payload(text)
+        except PermanentJobError as error:
+            # Tells an answer cut at num_predict (length) from a finished but bad one.
+            raise PermanentJobError(
+                f"{error} (done_reason={response.get('done_reason')}, {len(text)} chars)",
+                reason=error.reason,
+            ) from error
 
 
 class VertexGemini:
