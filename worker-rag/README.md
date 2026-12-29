@@ -53,9 +53,32 @@ docker compose up -d --build worker-rag
 docker compose run --rm worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
 ```
 
-컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있으면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다.
+컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있거나 제한 시간을 넘기면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다. 모델을 내려받지 않았거나(404) 모델 응답을 쓸 수 없으면(잘린 JSON 등) 재시도 없이 바로 `feedback:dlq`로 간다.
 
-DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 현재 임베딩 모델의 벡터가 없는 조각이 하나라도 있으면 KB 검색이 필요한 잡은 새 피드백을 만들지 않고 실패로 둔다. 이때 과거 피드백은 그대로 남고, 잡은 약 5분마다 재시도되다가 약 15분 뒤 `feedback:dlq`로 간다. 그 뒤에 재색인했다면 피드백을 다시 요청한다. 워커가 fake로 잘못 떠 있을 때도 같다. KB를 검색하지 않는 두 경우는 색인을 기다리지 않는다. 약점이 없는 세션은 근거 없음으로 저장하며 과거 피드백을 대체하고, `force`가 아닌 요청에 같은 약점 조합과 같은 생성 모델의 저장본이 있으면 그대로 쓴다.
+워커는 아래 설정이면 이유를 적고 시작하지 않는다.
+
+- `EMBEDDING_DIM`이 1024가 아니다. 옛 `.env`의 3072가 남아 있을 때다.
+- `OLLAMA_TIMEOUT_S`에 한 잡의 Ollama 호출 수(임베딩과 생성 모두 Ollama면 2)를 곱한 시간이 `XAUTOCLAIM_MIN_IDLE_MS` 이상이다. 기본값은 120초 × 2 < 300초다.
+
+DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 현재 임베딩 모델의 벡터가 없는 조각이 하나라도 있으면 KB 검색이 필요한 잡은 새 피드백을 만들지 않고 실패로 둔다. 이때 과거 피드백은 그대로 남고, 잡은 약 5분마다 재시도되다가 약 15분 뒤 `feedback:dlq`로 간다. 그 뒤에 재색인했다면 아래 명령으로 다시 넣는다. 워커가 fake로 잘못 떠 있을 때도 같다. KB를 검색하지 않는 두 경우는 색인을 기다리지 않는다. 약점이 없는 세션은 근거 없음으로 저장하며 과거 피드백을 대체하고, `force`가 아닌 요청에 같은 약점 조합과 같은 생성 모델의 저장본이 있으면 그대로 쓴다.
+
+## 실패한 잡 다시 넣기
+
+원인을 고친 뒤 `feedback:dlq`의 잡을 `feedback:jobs`로 되돌린다. ID를 주지 않으면 목록만 보여 주고, `--execute`가 없으면 아무것도 바꾸지 않는다.
+
+```bash
+docker compose run --rm worker-rag python -m worker_rag.dlq
+docker compose run --rm worker-rag python -m worker_rag.dlq 1767000000000-0
+docker compose run --rm worker-rag python -m worker_rag.dlq 1767000000000-0 --execute
+```
+
+`failedReason`이 원인을 알려 준다.
+
+- `model_not_found` — `ollama pull`로 모델을 받거나 모델 이름을 고친다.
+- `invalid_response` — 모델이 쓸 수 없는 답을 냈다. 같은 설정이면 같은 결과가 나오기 쉬우니 워커 로그를 먼저 본다.
+- `max_retries_exceeded` — Ollama가 꺼졌거나 재색인이 덜 끝난 경우처럼 재시도 한도를 넘었다.
+
+다시 넣은 잡은 새 ID를 받고 재시도 횟수도 처음부터 센다. 같은 ID를 두 번 실행해도 잡은 한 번만 들어간다.
 
 ## 외부 provider 실행
 
