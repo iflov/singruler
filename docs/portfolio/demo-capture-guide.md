@@ -42,7 +42,7 @@
 ## 로컬 리허설
 
 ```bash
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 docker compose up -d --build
 docker compose run --rm worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
 
@@ -50,7 +50,7 @@ cd apps/web
 NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 ```
 
-위 명령은 fake provider로 실행한다. 로컬 모델의 피드백을 캡처하려면 [worker-rag 로컬 모델 실행](../../worker-rag/README.md#로컬-모델-실행)을 따르고, 로컬 환경이라는 점을 화면이나 설명에 밝힌다.
+첫 줄은 `.env`가 없을 때만 새로 만들며, 새로 만든 `.env`로는 fake provider로 실행한다. 로컬 모델의 피드백을 캡처하려면 [worker-rag 로컬 모델 실행](../../worker-rag/README.md#로컬-모델-실행)을 따르고, 로컬 환경이라는 점을 화면이나 설명에 밝힌다.
 
 ## 미디어 생성
 

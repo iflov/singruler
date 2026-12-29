@@ -42,7 +42,7 @@ ollama pull bge-m3
 ollama pull gemma4:26b-a4b-it-qat
 ```
 
-저장소 루트의 `.env`에 아래 줄을 둔다. 명령 앞에만 붙이면 다음 `docker compose up` 때 fake로 돌아간다. 예전 `.env.example`에서 복사한 `EMBEDDING_MODEL`, `EMBEDDING_DIM`, `GENERATION_MODEL`, `SIMILARITY_THRESHOLD` 줄이 있으면 지금의 `.env.example` 값으로 바꾼다.
+저장소 루트의 `.env`에 아래 줄을 둔다. 명령 앞에만 붙이거나 `.env`를 `.env.example`로 덮어쓰면 다음 `docker compose up` 때 오류 없이 fake로 돌아간다. 지금 설정은 `docker compose config worker-rag | grep FAKE`로 보고, 만들어진 피드백은 모델 이름이 `fake`인지로 구별한다. 예전 `.env.example`에서 복사한 `EMBEDDING_MODEL`, `EMBEDDING_DIM`, `GENERATION_MODEL`, `SIMILARITY_THRESHOLD` 줄이 있으면 지금의 `.env.example` 값으로 바꾼다.
 
 ```bash
 WORKER_RAG_FAKE_PROVIDERS=false

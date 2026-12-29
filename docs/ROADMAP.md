@@ -37,8 +37,8 @@
 
 - [ ] 세션 저널 + 자연어 Q&A(RAG+SQL 라우팅)
 - [접음] **2차 고도화(택1~2)**: Spot worker 풀 분리(taint/toleration) / CD를 ArgoCD GitOps로 전환
-- [x] rate limit, 오디오 Lifecycle, pg_dump→GCS 백업 CronJob 선언; live restore drill 대기
-- [ ] README + 실제 아키텍처 다이어그램 완료, 공개 데모 영상 대기
+- [x] rate limit, 오디오 Lifecycle, pg_dump→GCS 백업 CronJob 선언; 복원 연습은 2026-07-13에 공개 환경에서 완료(백업은 로컬에서 돌지 않음)
+- [ ] README + 실제 아키텍처 다이어그램 완료, 데모 영상은 로컬에서 캡처 대기
 - [x] **포트폴리오 문서**: 아키텍처→문제→해결→트레이드오프→검증·위험
 
 ## 절대 안 자르는 것

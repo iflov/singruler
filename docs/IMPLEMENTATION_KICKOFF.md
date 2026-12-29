@@ -1,5 +1,7 @@
 # IMPLEMENTATION_KICKOFF — 구현 착수 가이드
 
+> 착수 당시(2026-06)의 기록이다. 아래의 빈 칸은 남은 할 일이 아니다. 지금 상태와 다음 일은 [ROADMAP](ROADMAP.md)을 본다.
+
 확정된 11개 ADR을 실제 코드로 옮기기 위한 **첫 단계**. 출발점은 `iflov/barebones` NestJS 스캐폴드.
 
 ## 0. barebones에서 이미 되는 것 (재사용)

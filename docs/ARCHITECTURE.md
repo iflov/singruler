@@ -83,6 +83,6 @@ Loki 매니페스트만으로 GKE stdout 수집이 완성되지는 않는다. Al
 
 ## 실행과 배포 상태
 
-지금은 로컬 Docker Compose로 실행한다([실행 방법](../README.md#로컬-실행), [ADR-001 개정](adr/ADR-001-deployment-orchestration.md)). Compose가 API, 두 워커, Postgres, Redis 2개, fake-gcs-server, Prometheus·Grafana·Loki를 띄우고, 웹은 `apps/web`에서 따로 띄운다. Compose의 RAG 기본값은 모델을 부르지 않는 fake provider이며, 로컬 모델을 쓰려면 맥에서 Ollama를 따로 띄우고 [설정](../worker-rag/README.md#로컬-모델-실행)을 바꾼다.
+지금은 로컬 Docker Compose로 실행한다([실행 방법](../README.md#로컬-실행), [ADR-001 개정](adr/ADR-001-deployment-orchestration.md)). Compose가 API, 두 워커, Postgres, Redis 2개, fake-gcs-server, Prometheus·Grafana·Loki를 띄우고, 웹은 `apps/web`에서 따로 띄운다. Compose의 RAG 기본값은 모델을 부르지 않는 fake provider이며, 로컬 모델을 쓰려면 맥에서 Ollama를 따로 띄우고 [설정](../worker-rag/README.md#로컬-모델-실행)을 바꾼다. 멈출 때는 `docker compose stop`을 쓴다. `docker compose down`은 올린 녹음을 지운다([명령별 차이](../README.md#로컬-실행)).
 
-GKE용 배포 파일은 기존 클러스터를 전제로 하며 보관만 한다. Terraform은 GCS와 Spot worker pool을 관리하고, Kubernetes는 stateful dependencies부터 migration, API, 두 worker, 관측성까지 선언한다. 2026-07-13에 공개 GKE 환경으로 배포해 수직 흐름을 검증했고([검증 기록](verification/portfolio-readiness-2026-07-13.md)), 지금은 운영하지 않는다. 따라서 “GKE에서 운영 중”이 아니라 “공개 GKE 배포를 검증했고 현재는 로컬에서 실행”이 정확한 표현이다. GKE 워커는 로컬 Ollama에 닿지 않으므로 다시 배포하려면 [ADR-008](adr/ADR-008-llm-embedding.md)에 적은 worker-rag 설정을 먼저 정해야 한다.
+GKE용 배포 파일은 기존 클러스터를 전제로 하며 보관만 한다. Terraform은 GCS와 Spot worker pool을 관리하고, Kubernetes는 stateful dependencies부터 migration, API, 두 worker, 관측성까지 선언한다. 2026-07-13에 공개 GKE 환경으로 배포해 수직 흐름을 검증했고([검증 기록](verification/portfolio-readiness-2026-07-13.md)), 지금은 운영하지 않는다. 따라서 “GKE에서 운영 중”이 아니라 “공개 GKE 배포를 검증했고 현재는 로컬에서 실행”이 정확한 표현이다. 지금은 클러스터가 없고 GCP 결제 연결도 끊었으므로, 다시 배포하려면 둘을 먼저 준비한다. GKE 워커는 로컬 Ollama에 닿지 않으므로 [ADR-008](adr/ADR-008-llm-embedding.md)에 적은 worker-rag 설정을 먼저 정해야 한다.

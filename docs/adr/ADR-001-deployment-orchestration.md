@@ -27,10 +27,11 @@
 
 - 오토스케일, Spot 회수, Workload Identity, 로드밸런서는 로컬에서 확인할 수 없다.
 - fake-gcs-server는 Signed URL의 서명을 검사하지 않는다. 서명 오류는 로컬 시험으로 잡히지 않는다.
-- 로컬에 올린 녹음은 fake-gcs-server 컨테이너 안에만 있다. `docker compose down`처럼 컨테이너를 지우는 명령을 쓰면 녹음도 사라진다. `infra/fake-gcs`는 시작할 때 읽는 초기 데이터 폴더다.
+- 로컬에 올린 녹음은 fake-gcs-server 컨테이너 안에만 있다. `docker compose down`으로 컨테이너를 지우거나, fake-gcs-server의 설정이나 이미지가 바뀐 뒤 `docker compose up`이 컨테이너를 새로 만들면 녹음도 사라진다. 멈추기만 하려면 `docker compose stop`을 쓴다. `infra/fake-gcs`는 시작할 때 읽는 초기 데이터 폴더다.
+- Postgres 데이터는 이름 있는 볼륨이라 `docker compose down`에는 남고 `docker compose down -v`에는 지워진다. Redis 2개는 이름 있는 볼륨이 없어 `docker compose down` 뒤 다시 띄우면 로그인, 대기 중인 작업, DLQ가 이어지지 않는다. 이미 큐로 보낸 분석 요청은 outbox가 다시 보내지 않으므로 그 세션은 분석되지 않은 채 남을 수 있다.
 - 오디오 자동 삭제(Lifecycle)와 pg_dump 백업 CronJob은 로컬에서 돌지 않는다. 로컬 데이터의 정리와 백업은 직접 한다.
 
-`infra/terraform`, `infra/k8s`, `infra/argocd`와 배포 스크립트는 지우지 않지만 지금 실행 경로는 아니다. 다시 배포하려면 ADR-008에 적은 worker-rag 설정을 먼저 정한다.
+`infra/terraform`, `infra/k8s`, `infra/argocd`와 배포 스크립트는 지우지 않지만 지금 실행 경로는 아니다. 다시 배포하려면 결제 연결과 클러스터부터 새로 준비하고(`infra/terraform`은 클러스터를 만들지 않는다) ADR-008에 적은 worker-rag 설정을 정한다.
 
 다시 볼 신호: 공개 주소가 필요해짐, 이 맥 밖의 사용자가 생김, 로컬에서 재현되지 않는 문제를 확인해야 함.
 

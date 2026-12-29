@@ -63,13 +63,15 @@ flowchart TB
 사전 요구사항: Docker, Node.js 24+, Corepack/Yarn.
 
 ```bash
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 docker compose up -d --build
 docker compose run --rm worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
 curl http://localhost:3000/v1/system/health
 ```
 
-`migrate` 서비스가 빈 Postgres에도 migration을 먼저 적용한 뒤 API와 두 Python worker를 시작합니다. 로컬 `worker-rag`는 외부 API 비용이 없는 fake provider를 기본 사용하며, 저장소의 자체 작성 [demo KB](kb/)를 검색합니다. 로컬 모델로 피드백을 만들려면 [worker-rag 로컬 모델 실행](worker-rag/README.md#로컬-모델-실행)을 따릅니다.
+첫 줄은 `.env`가 없을 때만 새로 만듭니다. 직접 바꾼 `.env`를 `.env.example`로 덮어쓰면 Ollama 설정과 OAuth 값이 사라집니다.
+
+`migrate` 서비스가 빈 Postgres에도 migration을 먼저 적용한 뒤 API와 두 Python worker를 시작합니다. 로컬 `worker-rag`는 외부 API 비용이 없는 fake provider를 기본 사용하며, 저장소의 자체 작성 [demo KB](kb/)를 검색합니다. 로컬 모델로 피드백을 만들려면 [worker-rag 로컬 모델 실행](worker-rag/README.md#로컬-모델-실행)을 따릅니다. 지금 어느 쪽으로 만들었는지는 웹의 피드백 카드에 나오는 모델 이름으로 확인합니다. `fake`면 모델을 부르지 않은 결과입니다.
 
 웹 실행:
 
@@ -80,6 +82,16 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 ```
 
 브라우저에서 `http://localhost:3002`를 열고 회원가입 → 업로드 → 분석 → 피드백 → 출처 흐름을 확인합니다.
+
+멈출 때는 `docker compose stop`을 씁니다. 올린 녹음은 볼륨이 아니라 fake-gcs-server 컨테이너 안에 있어서 컨테이너를 지우면 함께 사라집니다.
+
+| 명령                     | 녹음   | DB     | Redis(로그인, 대기 중인 작업, DLQ) |
+| ------------------------ | ------ | ------ | ---------------------------------- |
+| `docker compose stop`    | 남음   | 남음   | 남음                               |
+| `docker compose down`    | 사라짐 | 남음   | 이어지지 않음                      |
+| `docker compose down -v` | 사라짐 | 사라짐 | 사라짐                             |
+
+`stop`으로 멈춘 것은 `docker compose start`로 다시 켭니다. fake-gcs-server의 설정이나 이미지가 바뀐 뒤 `docker compose up`을 하면 컨테이너를 새로 만들어 이때도 녹음이 사라집니다.
 
 ## Fresh 검증 결과
 
@@ -113,7 +125,7 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 - `scripts/deploy-web.sh`: Next.js static export를 Terraform-managed web bucket으로 동기화합니다.
 - `.github/workflows/ci.yml`: API, web, 두 worker와 세 컨테이너 이미지를 검증합니다. 실제 push/deploy 단계는 credential 구성 전까지 넣지 않았습니다.
 
-GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load balancer를 실제 생성해 2026-07-13에 `asia-northeast3-a`에서 서비스를 검증했습니다. 지금은 운영하지 않으며, 다시 배포하려면 [ADR-008](docs/adr/ADR-008-llm-embedding.md)에 적은 worker-rag 설정을 먼저 정해야 합니다. 운영 Secret과 project 식별자는 문서에 기록하지 않습니다.
+GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load balancer를 실제 생성해 2026-07-13에 `asia-northeast3-a`에서 서비스를 검증했습니다. 지금은 클러스터가 없고 GCP 결제 연결도 끊었습니다. 다시 배포하려면 결제 연결과 클러스터부터 새로 준비하고(`infra/terraform`은 클러스터를 만들지 않습니다) [ADR-008](docs/adr/ADR-008-llm-embedding.md)에 적은 worker-rag 설정을 정해야 합니다. 운영 Secret과 project 식별자는 문서에 기록하지 않습니다.
 
 ## 포트폴리오 자료
 

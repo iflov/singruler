@@ -2,6 +2,7 @@
 
 - **상태**: Accepted
 - **결정일**: 2026-06-25 (초기 STACK_RATIONALE에서 결정, ADR-005에서 재확인)
+- **현재 실행 환경**: 2026-12-29부터 공개 환경 없이 로컬 Docker Compose로 실행한다. 아래 `kubectl` 명령과 배포 순서는 GKE에 배포할 때의 절차이며 지금은 실행할 클러스터가 없다. 큐 결정은 그대로다. [ADR-001 개정](ADR-001-deployment-orchestration.md) 참고
 - **관련 결정**: ADR-005(Redis 역할 분리 — `redis-queue`), ADR-001(Spot worker 풀)
 
 ## 컨텍스트
