@@ -5,8 +5,8 @@ tone within a second, so frame-to-frame change cannot show a slow wobble. These
 metrics look at the shape of each note instead.
 
 ponytail: a slow swing and a short melody can have the same shape. Notes shorter than
-about 0.3 s can be read as one swinging note, and a swing of 1.2 Hz or faster is read as
-separate notes. The median over all notes limits the effect.
+about 0.3 s can be read as one swinging note, and a 1.2-3 Hz swing is read as separate
+short notes. ADR-004 lists how often this gives a wrong warning.
 """
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ MAX_FRAME_STEP_CENTS = 200.0
 # 1 Hz swing takes about 0.3 s for the same part of its move.
 NOTE_CHANGE_CENTS = 60.0
 NOTE_CHANGE_S = 0.24
+# A slower move is still a note change when both pitches are held longer than the move
+# takes. A sine-shaped swing stays near its turning points for about 0.7 of that time.
+LEVEL_SHARE_OF_MOVE = 0.1
 # A melody slows down on each note on the way up or down. A glide or a swing does not.
 # Smoothing leaves no level part in a note of 0.35 s, so compare with the speed around it.
 SLOWDOWN_RATIO = 0.6
@@ -121,9 +124,20 @@ def _note_changes(cents: np.ndarray, hop_s: float) -> list[int]:
             continue
         progress = (cents[start : end + 1] - cents[start]) / move
         frames = int(np.argmax(progress >= 0.9) - np.argmax(progress >= 0.1))
-        if frames * hop_s <= NOTE_CHANGE_S:
+        band = LEVEL_SHARE_OF_MOVE * abs(move)
+        held = min(_level_frames(cents, start, band), _level_frames(cents, end, band))
+        if frames * hop_s <= NOTE_CHANGE_S or held >= frames:
             changes.append(start + int(np.argmax(progress >= 0.5)))
     return changes
+
+
+def _level_frames(cents: np.ndarray, at: int, band: float) -> int:
+    """Length of the stretch around a frame that stays within band cents of it."""
+    away = np.flatnonzero(np.abs(cents - cents[at]) > band)
+    after = int(np.searchsorted(away, at))
+    first = int(away[after - 1]) + 1 if after > 0 else 0
+    last = int(away[after]) if after < len(away) else len(cents)
+    return last - first
 
 
 def _resting_points(cents: np.ndarray, hop_s: float) -> list[int]:

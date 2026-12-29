@@ -123,6 +123,24 @@ def test_short_legato_notes_do_not_merge(
     assert "unstable_pitch" not in tags(metrics)
 
 
+@pytest.mark.parametrize(("note_s", "slide_s"), [(0.7, 0.25), (1.0, 0.25), (1.0, 0.4), (1.5, 0.3)])
+def test_slow_slides_between_held_notes_are_not_wobble(note_s: float, slide_s: float) -> None:
+    metrics = sing(melody([0, 2, 4, 2, 0, 5, 4, 2], note_s, slide_s))
+
+    assert metrics.pitch_stability_cents is not None
+    assert metrics.pitch_stability_cents <= 50.0
+    assert metrics.longest_sustain_s is not None
+    assert note_s * 0.6 <= metrics.longest_sustain_s <= note_s * 1.4
+
+
+@pytest.mark.parametrize("rate_hz", [0.3, 0.5, 1.0])
+@pytest.mark.parametrize("extent_cents", [100.0, 200.0])
+def test_wide_slow_swing_is_not_read_as_held_notes(rate_hz: float, extent_cents: float) -> None:
+    metrics = sing(wave(rate_hz, extent_cents, 8.0))
+
+    assert "unstable_pitch" in tags(metrics)
+
+
 def test_two_held_notes_with_vibrato_keep_their_own_length() -> None:
     metrics = sing(melody([0, 0, 0, 0, 4, 4, 4, 4], 0.5) + wave(6.0, 50.0, 4.0))
 
