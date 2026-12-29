@@ -257,6 +257,36 @@ describe('AuthProvider overlapping logins', () => {
     expect(getAccessToken()).toBe('second-access');
   });
 
+  // Both replies are ready at once, so the login completes after the refresh stored
+  // its token but before the provider applied it.
+  it.each([
+    ['login first', ['/v1/auth/login', '/v1/auth/refresh']],
+    ['refresh first', ['/v1/auth/refresh', '/v1/auth/login']],
+  ])('keeps a login answered together with the silent refresh (%s)', async (_name, order) => {
+    const done = auth.login('second@example.com', 'password-1234');
+    await waitFor(() => expect(Object.keys(replies)).toHaveLength(2));
+    await act(async () => {
+      for (const path of order) {
+        replies[path]?.(account(path === '/v1/auth/login' ? 'second' : 'first'));
+      }
+      await done;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByTestId('email')).toHaveTextContent('second@example.com');
+    expect(getAccessToken()).toBe('second-access');
+  });
+
+  it('logs out even if the silent refresh finishes during the logout', async () => {
+    const logout = auth.logout();
+    await reply('/v1/auth/refresh', account('first'));
+    await reply('/v1/auth/logout', { code: 200, data: { loggedOut: true }, message: 'ok' } as {
+      code: number;
+    });
+    await act(() => logout);
+    expect(screen.getByTestId('email')).toHaveTextContent('unauthenticated');
+    expect(getAccessToken()).toBeNull();
+  });
+
   it('keeps a login made before an earlier logout finished', async () => {
     await reply('/v1/auth/refresh', account('first'));
     expect(screen.getByTestId('email')).toHaveTextContent('first@example.com');

@@ -40,11 +40,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<AuthUser | null>(null);
 
-  const applyAuthPayload = useCallback(
-    (payload: AuthPayload) => {
+  const showLogin = useCallback(
+    (nextUser: AuthUser) => {
       queryClient.clear();
-      setAccessToken(payload.accessToken);
-      setUser(payload.user);
+      setUser(nextUser);
       setStatus('authenticated');
     },
     [queryClient],
@@ -61,14 +60,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const startedIn = getLoginNumber();
     setStatus('loading');
     try {
-      applyAuthPayload(await refreshAccessToken());
+      const payload = await refreshAccessToken();
+      // The user may have logged in while the refresh was running, even after it
+      // stored its token. The refresh keeps the login number, so a logout that is
+      // already running still ends the restored login.
+      if (getLoginNumber() === startedIn) {
+        showLogin(payload.user);
+      }
     } catch {
-      // The user may have logged in while the refresh was running.
       if (getLoginNumber() === startedIn) {
         invalidateAuthState();
       }
     }
-  }, [applyAuthPayload, invalidateAuthState]);
+  }, [invalidateAuthState, showLogin]);
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -81,9 +85,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
         { retryOnUnauthorized: false },
       );
-      applyAuthPayload(payload);
+      setAccessToken(payload.accessToken);
+      showLogin(payload.user);
     },
-    [applyAuthPayload],
+    [showLogin],
   );
 
   const register = useCallback(
