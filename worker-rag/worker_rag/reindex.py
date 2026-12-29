@@ -18,8 +18,8 @@ class ReindexStore(Protocol):
     def get_document_by_path(self, source_path: str) -> DocumentRecord | None:
         """Return indexed document metadata."""
 
-    def get_chunk_hashes(self, doc_id: str) -> dict[int, str]:
-        """Return chunk hashes by index."""
+    def get_chunk_hashes(self, doc_id: str, embedding_model: str) -> dict[int, str]:
+        """Return hashes by index for chunks already embedded with this model."""
 
     def refresh_document_chunks(
         self,
@@ -53,15 +53,23 @@ def run(
     for source_path, content in documents.items():
         content_hash = _sha256(content)
         existing = resolved_store.get_document_by_path(source_path)
-        if existing is not None and existing.content_hash == content_hash:
+        previous_hashes = (
+            resolved_store.get_chunk_hashes(existing.id, config.embedding_model)
+            if existing is not None
+            else {}
+        )
+        chunks = _chunk_markdown(content)
+        # An unchanged document still needs new vectors after the embedding model
+        # changes: search only reads chunks labelled with the current model.
+        if (
+            existing is not None
+            and existing.content_hash == content_hash
+            and len(previous_hashes) >= len(chunks)
+        ):
             continue
 
         changed_docs += 1
         title = _extract_title(content, source_path)
-        previous_hashes = (
-            resolved_store.get_chunk_hashes(existing.id) if existing is not None else {}
-        )
-        chunks = _chunk_markdown(content)
         chunks_seen += len(chunks)
         chunk_writes: list[ChunkWrite] = []
         for index, chunk in enumerate(chunks):

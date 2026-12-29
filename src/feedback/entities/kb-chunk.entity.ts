@@ -33,8 +33,14 @@ export class KbChunk {
   @Column({ length: 64, name: 'content_hash', type: 'varchar' })
   contentHash!: string;
 
-  @Column({ length: 3072, name: 'embedding', select: false, type: 'vector' as ColumnType })
-  embedding!: number[];
+  @Column({
+    length: 1024,
+    name: 'embedding',
+    nullable: true,
+    select: false,
+    type: 'vector' as ColumnType,
+  })
+  embedding!: number[] | null;
 
   @Column({ length: 64, name: 'embedding_model', type: 'varchar' })
   embeddingModel!: string;

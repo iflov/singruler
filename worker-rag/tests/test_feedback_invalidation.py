@@ -2,7 +2,7 @@
 
 These exercise the actual PostgresRagStore SQL. They build a scratch database
 with a faithful minimal schema (same FKs / ON DELETE CASCADE as migration
-1782376600000) and skip when Postgres is unreachable, so the infra-free suite
+1782378800000) and skip when Postgres is unreachable, so the infra-free suite
 still runs everywhere while CI-with-Postgres gets real behavioral coverage.
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ CREATE TABLE kb_chunks (
   chunk_index int NOT NULL,
   content text NOT NULL,
   content_hash varchar(64) NOT NULL,
-  embedding vector(3072) NOT NULL,
+  embedding vector(1024),
   embedding_model varchar(64) NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE(doc_id, chunk_index)
@@ -59,7 +59,7 @@ CREATE TABLE feedback_citations (
 );
 """
 
-ZERO_VEC = "[" + ",".join("0" for _ in range(3072)) + "]"
+ZERO_VEC = "[" + ",".join("0" for _ in range(1024)) + "]"
 
 
 @pytest.fixture()
@@ -159,7 +159,7 @@ def test_in_place_content_change_invalidates_citing_feedback(store: PostgresRagS
                 chunk_index=0,
                 content="rewritten",
                 content_hash="new-hash",
-                embedding=[0.0] * 3072,
+                embedding=[0.0] * 1024,
                 embedding_model="text-embedding-3-large",
             )
         ],
@@ -186,7 +186,7 @@ def test_unrelated_document_edit_keeps_feedback(store: PostgresRagStore) -> None
                 chunk_index=0,
                 content="other",
                 content_hash="other-hash",
-                embedding=[0.0] * 3072,
+                embedding=[0.0] * 1024,
                 embedding_model="text-embedding-3-large",
             )
         ],
@@ -196,3 +196,65 @@ def test_unrelated_document_edit_keeps_feedback(store: PostgresRagStore) -> None
     )
 
     assert _feedback_exists(feedback), "editing an unrelated document must not invalidate feedback"
+
+
+def test_reembedding_unchanged_content_keeps_chunk_id_and_citing_feedback(store: PostgresRagStore) -> None:
+    with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:
+        feedback = _seed_grounded_feedback(
+            conn, source_path="model.md", chunk_indexes=[0, 1], cited_index=0
+        )
+        # The resize migration leaves chunks without a vector.
+        conn.execute("UPDATE kb_chunks SET embedding = NULL WHERE chunk_index = 0")
+        conn.commit()
+        doc = conn.execute("SELECT id FROM kb_documents").fetchone()
+        before = conn.execute("SELECT id FROM kb_chunks ORDER BY chunk_index").fetchall()
+
+    assert store.get_chunk_hashes(str(doc["id"]), "text-embedding-3-large") == {1: "ch1"}
+    assert store.get_chunk_hashes(str(doc["id"]), "bge-m3") == {}
+
+    store.refresh_document_chunks(
+        chunk_count=2,
+        chunks=[
+            ChunkWrite(
+                chunk_index=index,
+                content="c",
+                content_hash=f"ch{index}",
+                embedding=[1.0] + [0.0] * 1023,
+                embedding_model="bge-m3",
+            )
+            for index in (0, 1)
+        ],
+        content_hash="h",
+        source_path="model.md",
+        title="model",
+    )
+
+    assert _feedback_exists(feedback), "a new vector for the same text must keep its feedback"
+    assert store.get_chunk_hashes(str(doc["id"]), "bge-m3") == {0: "ch0", 1: "ch1"}
+    with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:
+        assert conn.execute("SELECT id FROM kb_chunks ORDER BY chunk_index").fetchall() == before
+
+
+def test_vector_search_skips_chunks_without_a_vector(store: PostgresRagStore) -> None:
+    model = store.config.embedding_model
+    with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:
+        _seed_grounded_feedback(conn, source_path="empty.md", chunk_indexes=[0], cited_index=0)
+        conn.execute("UPDATE kb_chunks SET embedding = NULL, embedding_model = %s", (model,))
+        conn.commit()
+
+    assert store.vector_candidates([1.0] + [0.0] * 1023, 5) == []
+
+
+def test_cached_feedback_of_another_model_is_not_reused(store: PostgresRagStore) -> None:
+    with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:
+        feedback = _seed_grounded_feedback(
+            conn, source_path="cache.md", chunk_indexes=[0], cited_index=0
+        )
+        conn.commit()
+        session = conn.execute("SELECT session_id FROM feedback").fetchone()["session_id"]
+        assert store.find_cached_grounded_feedback(str(session), "fh") is None
+        conn.execute("UPDATE feedback SET model = %s", (store.config.generation_model,))
+        conn.commit()
+
+    cached = store.find_cached_grounded_feedback(str(session), "fh")
+    assert cached is not None and cached.id == feedback

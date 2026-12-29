@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
@@ -55,6 +55,23 @@ def test_reindex_is_idempotent_and_only_embeds_changed_documents(tmp_path: Path)
     assert len(embedding.calls) == 3
 
 
+def test_reindex_reembeds_unchanged_documents_when_the_model_changes(tmp_path: Path) -> None:
+    kb_dir = tmp_path / "kb"
+    kb_dir.mkdir()
+    (kb_dir / "breath.md").write_text("# Breath\n\nSupport breath.", encoding="utf-8")
+    store = MemoryReindexStore()
+    embedding = FakeEmbedding()
+    old = config(kb_dir)
+    new = replace(old, embedding_model="another-model")
+
+    run(old, embedding_port=embedding, store=store)
+    changed = run(new, embedding_port=embedding, store=store)
+    again = run(new, embedding_port=embedding, store=store)
+
+    assert (changed.documents_changed, changed.chunks_embedded) == (1, 1)
+    assert (again.documents_changed, again.chunks_embedded) == (0, 0)
+
+
 def test_missing_kb_dir_does_not_delete_existing_documents(tmp_path: Path) -> None:
     store = MemoryReindexStore()
     store.documents["old.md"] = StoredDocument("doc-1", "old.md", "old-hash")
@@ -94,6 +111,7 @@ class MemoryReindexStore:
     def __init__(self) -> None:
         self.documents: dict[str, StoredDocument] = {}
         self.chunk_hashes: dict[str, dict[int, str]] = {}
+        self.chunk_models: dict[str, dict[int, str]] = {}
 
     def get_document_by_path(self, source_path: str) -> DocumentRecord | None:
         document = self.documents.get(source_path)
@@ -105,8 +123,13 @@ class MemoryReindexStore:
             source_path=document.source_path,
         )
 
-    def get_chunk_hashes(self, doc_id: str) -> dict[int, str]:
-        return dict(self.chunk_hashes.get(doc_id, {}))
+    def get_chunk_hashes(self, doc_id: str, embedding_model: str) -> dict[int, str]:
+        models = self.chunk_models.get(doc_id, {})
+        return {
+            index: value
+            for index, value in self.chunk_hashes.get(doc_id, {}).items()
+            if models.get(index) == embedding_model
+        }
 
     def refresh_document_chunks(
         self,
@@ -131,6 +154,7 @@ class MemoryReindexStore:
         for chunk in chunks:
             assert len(chunk.embedding) == EMBEDDING_DIM
             self.chunk_hashes[doc_id][chunk.chunk_index] = chunk.content_hash
+            self.chunk_models.setdefault(doc_id, {})[chunk.chunk_index] = chunk.embedding_model
         self.chunk_hashes[doc_id] = {
             index: value
             for index, value in self.chunk_hashes.get(doc_id, {}).items()

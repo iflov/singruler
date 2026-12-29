@@ -20,13 +20,13 @@ def read_repo_file(path: str) -> str:
 
 
 def test_embedding_dimension_matches_migration_and_entity_contract() -> None:
-    migration_source = read_repo_file("src/database/migrations/1782376600000-CreateKbAndFeedback.ts")
+    migration_source = read_repo_file("src/database/migrations/1782378800000-ResizeKbEmbedding.ts")
     chunk_entity_source = read_repo_file("src/feedback/entities/kb-chunk.entity.ts")
 
-    assert EMBEDDING_DIM == 3072
-    assert "vector(3072)" in migration_source
+    assert EMBEDDING_DIM == 1024
+    assert "TYPE vector(1024)" in migration_source
     assert "type: 'vector'" in chunk_entity_source
-    assert "length: 3072" in chunk_entity_source
+    assert "length: 1024" in chunk_entity_source
 
 
 def test_worker_models_db_columns_entities_and_response_are_bound() -> None:

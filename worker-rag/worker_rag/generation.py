@@ -4,11 +4,20 @@ import json
 import re
 from typing import Protocol
 
-from .config import GENERATION_MODEL, WorkerConfig
+from .config import WorkerConfig
+from .embedding import post_ollama
 from .models import Chunk, GenerationResult, WeaknessFlag
 
 _JSON_FENCE_PREFIX = re.compile(r"^```[a-zA-Z0-9]*\n?")
 _JSON_FENCE_SUFFIX = re.compile(r"\n?```$")
+_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "body": {"type": "string"},
+        "cited_chunk_ids": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["body", "cited_chunk_ids"],
+}
 
 
 class GenerationPort(Protocol):
@@ -46,13 +55,46 @@ class FakeGeneration:
         )
 
 
+class OllamaGeneration:
+    def __init__(self, *, base_url: str, model: str, timeout_s: float) -> None:
+        self.base_url = base_url
+        self.model = model
+        self.timeout_s = timeout_s
+
+    def generate(
+        self,
+        *,
+        system_prompt: str,
+        context: list[Chunk],
+        flags: list[WeaknessFlag],
+    ) -> GenerationResult:
+        response = post_ollama(
+            self.base_url,
+            "/api/chat",
+            {
+                "format": _RESPONSE_SCHEMA,
+                "messages": [
+                    {"role": "user", "content": _build_prompt(system_prompt, context, flags)}
+                ],
+                "model": self.model,
+                "options": {"num_ctx": 8192, "num_predict": 1500, "seed": 1, "temperature": 0},
+                "stream": False,
+                "think": False,
+            },
+            timeout_s=self.timeout_s,
+        )
+        message = response.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        return parse_generation_payload(content if isinstance(content, str) else "")
+
+
 class VertexGemini:
     def __init__(
         self,
         *,
         project: str | None,
         location: str | None,
-        model: str = GENERATION_MODEL,
+        model: str,
     ) -> None:
         if project is None:
             raise ValueError("VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT is required")
@@ -86,21 +128,20 @@ class VertexGemini:
 def parse_generation_payload(text: str) -> GenerationResult:
     """Parse a model response into a GenerationResult.
 
-    Tolerates ```json code fences even though response_mime_type asks for raw
-    JSON, so a real Gemini response that wraps its output does not silently fail
-    the whole feedback job.
+    Tolerates ```json code fences even though both providers are asked for raw
+    JSON, so a response that wraps its output does not fail the whole feedback job.
     """
     cleaned = _strip_json_fence(text)
     try:
         payload = json.loads(cleaned)
     except json.JSONDecodeError as error:
-        raise ValueError(f"Gemini response was not valid JSON: {error}") from error
+        raise ValueError(f"Generation response was not valid JSON: {error}") from error
     if not isinstance(payload, dict):
-        raise ValueError("Gemini response must be a JSON object")
+        raise ValueError("Generation response must be a JSON object")
     body = payload.get("body")
     cited_chunk_ids = payload.get("cited_chunk_ids")
     if not isinstance(body, str) or not isinstance(cited_chunk_ids, list):
-        raise ValueError("Gemini response must contain body and cited_chunk_ids")
+        raise ValueError("Generation response must contain body and cited_chunk_ids")
     return GenerationResult(
         body=body,
         cited_chunk_ids=[str(chunk_id) for chunk_id in cited_chunk_ids],
@@ -116,8 +157,14 @@ def _strip_json_fence(text: str) -> str:
 
 
 def build_generation_port(config: WorkerConfig) -> GenerationPort:
-    if config.fake_providers:
+    if config.fake_providers or config.generation_provider == "fake":
         return FakeGeneration()
+    if config.generation_provider == "ollama":
+        return OllamaGeneration(
+            base_url=config.ollama_url,
+            model=config.generation_model,
+            timeout_s=config.ollama_timeout_s,
+        )
     return VertexGemini(
         location=config.vertex_location,
         model=config.generation_model,

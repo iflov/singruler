@@ -30,12 +30,34 @@ curl "http://localhost:3000/v1/sessions/${SESSION_ID}/feedback" \
 
 fake embedding은 공유 weakness tag를 결정적으로 같은 벡터 공간에 배치한다. 따라서 demo KB를 reindex한 뒤 기본 `SIMILARITY_THRESHOLD=0.30`에서도 관련 문서가 검색되고 fake generation이 검색된 chunk id를 citation으로 반환한다.
 
-## 실제 provider 실행
+fake 결과는 `fake-hash`와 `fake`라는 모델 이름으로 저장한다. provider를 바꾸면 KB를 다시 색인하고, 다른 모델이 만든 피드백은 재사용하지 않는다.
 
-운영 provider를 확인할 때만 fake를 끄고 OpenAI/Vertex 자격증명을 주입한다. 시크릿 값은 커밋하지 않는다.
+## 로컬 모델 실행
+
+맥의 [Ollama](https://ollama.com)로 임베딩과 생성을 모두 한다. 외부 API 키가 필요 없다. Gemma 4는 메모리를 약 16.5GB 쓴다.
+
+```bash
+ollama serve   # 이미 떠 있으면 생략
+ollama pull bge-m3
+ollama pull gemma4:26b-a4b-it-qat
+
+WORKER_RAG_FAKE_PROVIDERS=false docker compose up -d --build worker-rag
+docker compose run --rm -e WORKER_RAG_FAKE_PROVIDERS=false worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
+```
+
+컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있으면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다.
+
+DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 그 전까지 피드백은 "근거 없음"이 된다.
+
+## 외부 provider 실행
+
+OpenAI와 Vertex는 자격증명과 함께 골라서 쓴다. 시크릿 값은 커밋하지 않는다.
 
 ```bash
 WORKER_RAG_FAKE_PROVIDERS=false \
+EMBEDDING_PROVIDER=openai \
+GENERATION_PROVIDER=vertex \
+GENERATION_MODEL=... \
 OPENAI_API_KEY=... \
 VERTEX_PROJECT=... \
 VERTEX_LOCATION=us-central1 \

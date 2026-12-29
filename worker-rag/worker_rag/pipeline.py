@@ -15,7 +15,17 @@ SYSTEM_PROMPT = (
     "You are SingRuler's Korean vocal-coach feedback writer. "
     "Use only retrieved KB chunks as evidence. "
     "If the evidence is insufficient, return cited_chunk_ids as an empty list."
+    """
+Rules:
+1. A chunk is evidence for a weakness flag only if its content is about that same flag tag. A practice chunk about another flag is not evidence, even if it was retrieved. A general guide on reading results is not evidence for practice advice by itself.
+2. Give advice only for flags that have evidence. For a flag without evidence, say in one sentence that there is no supporting practice material, and give no advice for it. If no flag has evidence, return an empty body and an empty cited_chunk_ids.
+3. For every practice chunk you use, include its stop or safety condition (pain, hoarseness, dizziness, tightness) in the body.
+4. Put chunk ids only in cited_chunk_ids. Never write chunk ids, reference numbers, flag tags or metric names in the body.
+5. Write plain, polite Korean for a singer. Say the measured value and the threshold with the right unit: pitch_stability_cents is 센트, dynamic_range_st is 반음, longest_sustain_s is 초.
+6. Keep the body short: for each flag, one sentence on the result and up to three practice steps."""
 )
+# Appended to every grounded answer: the model may drop a safety note.
+SAFETY_NOTE = "목이 아프거나 쉰 느낌, 어지러움이 있으면 바로 멈추고 쉬세요."
 
 
 class FeedbackStore(CandidateStore, Protocol):
@@ -108,7 +118,7 @@ def generate_feedback(
         system_prompt=SYSTEM_PROMPT,
     )
     valid_chunk_ids = _valid_cited_chunk_ids(generated.cited_chunk_ids, search_result.chunks)
-    if not valid_chunk_ids:
+    if not valid_chunk_ids or not generated.body.strip():
         return resolved_store.store_no_evidence(
             session_id,
             flags_hash=flags_hash,
@@ -117,7 +127,7 @@ def generate_feedback(
 
     return resolved_store.replace_feedback(
         session_id,
-        body=generated.body,
+        body=f"{generated.body.rstrip()}\n\n{SAFETY_NOTE}",
         chunk_ids=valid_chunk_ids,
         flags_hash=flags_hash,
         model=config.generation_model,

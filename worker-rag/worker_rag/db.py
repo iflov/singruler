@@ -83,13 +83,14 @@ class PostgresRagStore:
                 SELECT id, session_id, body, model, status, flags_hash, created_at
                 FROM feedback
                 WHERE session_id = %s AND flags_hash = %s AND status = 'grounded'
+                  AND model = %s
                   AND EXISTS (
                     SELECT 1 FROM feedback_citations fc WHERE fc.feedback_id = feedback.id
                   )
                 ORDER BY created_at DESC
                 LIMIT 1
                 """,
-                (session_id, flags_hash),
+                (session_id, flags_hash, self.config.generation_model),
             ).fetchone()
             if row is None:
                 return None
@@ -130,7 +131,7 @@ class PostgresRagStore:
                   kc.embedding <=> %s::vector AS distance
                 FROM kb_chunks kc
                 JOIN kb_documents kd ON kd.id = kc.doc_id
-                WHERE kc.embedding_model = %s
+                WHERE kc.embedding_model = %s AND kc.embedding IS NOT NULL
                 ORDER BY kc.embedding <=> %s::vector ASC
                 LIMIT %s
                 """,
@@ -242,11 +243,16 @@ class PostgresRagStore:
             source_path=str(row["source_path"]),
         )
 
-    def get_chunk_hashes(self, doc_id: str) -> dict[int, str]:
+    def get_chunk_hashes(self, doc_id: str, embedding_model: str) -> dict[int, str]:
+        """Hashes of chunks that already hold a vector of this model."""
         with psycopg.connect(self.config.pg_dsn, row_factory=dict_row) as conn:
             rows = conn.execute(
-                "SELECT chunk_index, content_hash FROM kb_chunks WHERE doc_id = %s",
-                (doc_id,),
+                """
+                SELECT chunk_index, content_hash
+                FROM kb_chunks
+                WHERE doc_id = %s AND embedding_model = %s AND embedding IS NOT NULL
+                """,
+                (doc_id, embedding_model),
             ).fetchall()
         return {int(row["chunk_index"]): str(row["content_hash"]) for row in rows}
 
@@ -279,12 +285,11 @@ class PostgresRagStore:
                 if row is None:
                     raise RuntimeError("document upsert did not return id")
                 doc_id = str(row["id"])
-                # Chunks reaching this loop changed content (reindex skips
-                # unchanged ones), and the upsert overwrites content in place
-                # while keeping the same chunk id. Invalidate grounded feedback
-                # citing those chunks so it never rests on rewritten evidence.
-                changed_indexes = [chunk.chunk_index for chunk in chunks]
-                if changed_indexes:
+                # The upsert overwrites content in place while keeping the same
+                # chunk id. Invalidate grounded feedback citing chunks whose content
+                # changed, so it never rests on rewritten evidence. A chunk that is
+                # only re-embedded for a new model keeps its text and its feedback.
+                if chunks:
                     conn.execute(
                         """
                         DELETE FROM feedback
@@ -292,10 +297,16 @@ class PostgresRagStore:
                           SELECT fc.feedback_id
                           FROM feedback_citations fc
                           JOIN kb_chunks kc ON kc.id = fc.chunk_id
-                          WHERE kc.doc_id = %s AND kc.chunk_index = ANY(%s)
+                          JOIN unnest(%s::int[], %s::text[]) AS incoming(chunk_index, content_hash)
+                            ON incoming.chunk_index = kc.chunk_index
+                          WHERE kc.doc_id = %s AND kc.content_hash <> incoming.content_hash
                         )
                         """,
-                        (doc_id, changed_indexes),
+                        (
+                            [chunk.chunk_index for chunk in chunks],
+                            [chunk.content_hash for chunk in chunks],
+                            doc_id,
+                        ),
                     )
                 for chunk in chunks:
                     conn.execute(

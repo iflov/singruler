@@ -6,7 +6,7 @@ from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
 from worker_rag.embedding import FakeEmbedding
 from worker_rag.generation import FakeGeneration
 from worker_rag.models import Chunk, FeedbackResult, JobOwnershipError, ScoredChunk, WeaknessFlag
-from worker_rag.pipeline import generate_feedback, hash_flags
+from worker_rag.pipeline import SAFETY_NOTE, generate_feedback, hash_flags
 
 
 def config() -> WorkerConfig:
@@ -120,6 +120,34 @@ def test_citation_gate_downgrades_hallucinated_chunk_ids() -> None:
     assert generation.calls == 1
 
 
+@pytest.mark.parametrize(
+    ("cited", "body"),
+    [
+        # Gemma sometimes writes advice from an unrelated document while citing nothing.
+        ([], "ungrounded advice"),
+        (["retrieved"], "  "),
+    ],
+)
+def test_answers_without_citations_or_text_become_no_evidence(cited: list[str], body: str) -> None:
+    store = MemoryFeedbackStore(
+        vector_candidates=[candidate("retrieved", vector_similarity=0.9)],
+        trgm_candidates=[],
+    )
+
+    result = generate_feedback(
+        config(),
+        "session-id",
+        embedding_port=FakeEmbedding(),
+        generation_port=FakeGeneration(cited_chunk_ids=cited, body=body),
+        store=store,
+        user_id="user-id",
+    )
+
+    assert result.status == "no_evidence"
+    assert store.no_evidence_count == 1
+    assert "ungrounded advice" not in (store.feedback_body or "")
+
+
 def test_valid_citations_are_intersected_and_stored_grounded() -> None:
     store = MemoryFeedbackStore(
         vector_candidates=[
@@ -141,6 +169,7 @@ def test_valid_citations_are_intersected_and_stored_grounded() -> None:
 
     assert result.status == "grounded"
     assert result.cited_chunk_ids == ["b"]
+    assert result.body.endswith(SAFETY_NOTE)
     assert store.replace_count == 1
 
 

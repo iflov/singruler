@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
-from typing import Protocol
+from typing import Any, Protocol
+import urllib.request
 
-from .config import EMBEDDING_DIM, EMBEDDING_MODEL, WorkerConfig
+from .config import EMBEDDING_DIM, WorkerConfig
 
 TOKEN_PATTERN = re.compile(r"[0-9A-Za-z가-힣_]+")
 TAG_TOKEN_WEIGHT = 12.0
@@ -31,7 +33,7 @@ class OpenAIEmbedding:
         self,
         *,
         api_key: str | None,
-        model: str = EMBEDDING_MODEL,
+        model: str,
         expected_dim: int = EMBEDDING_DIM,
     ) -> None:
         from openai import OpenAI
@@ -42,6 +44,7 @@ class OpenAIEmbedding:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         response = self.client.embeddings.create(
+            dimensions=self.expected_dim,
             encoding_format="float",
             input=texts,
             model=self.model,
@@ -52,9 +55,53 @@ class OpenAIEmbedding:
         return embeddings
 
 
+def post_ollama(base_url: str, path: str, payload: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+    """POST to the Ollama server. Connection errors and timeouts propagate to the job loop."""
+    request = urllib.request.Request(
+        base_url.rstrip("/") + path,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        body = json.load(response)
+    if not isinstance(body, dict):
+        raise ValueError(f"Ollama {path} must return a JSON object")
+    return body
+
+
+class OllamaEmbedding:
+    def __init__(self, *, base_url: str, model: str, expected_dim: int, timeout_s: float) -> None:
+        self.base_url = base_url
+        self.model = model
+        self.expected_dim = expected_dim
+        self.timeout_s = timeout_s
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        # truncate=False: fail loudly instead of indexing only the head of a chunk.
+        response = post_ollama(
+            self.base_url,
+            "/api/embed",
+            {"input": texts, "model": self.model, "truncate": False},
+            timeout_s=self.timeout_s,
+        )
+        embeddings = response.get("embeddings")
+        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+            raise ValueError("Ollama must return one embedding per input text")
+        for embedding in embeddings:
+            ensure_embedding_dim(embedding, self.expected_dim)
+        return embeddings
+
+
 def build_embedding_port(config: WorkerConfig) -> EmbeddingPort:
-    if config.fake_providers:
+    if config.fake_providers or config.embedding_provider == "fake":
         return FakeEmbedding(config.embedding_dim)
+    if config.embedding_provider == "ollama":
+        return OllamaEmbedding(
+            base_url=config.ollama_url,
+            expected_dim=config.embedding_dim,
+            model=config.embedding_model,
+            timeout_s=config.ollama_timeout_s,
+        )
     return OpenAIEmbedding(
         api_key=config.openai_api_key,
         expected_dim=config.embedding_dim,

@@ -1,0 +1,132 @@
+"""Ollama providers against a local HTTP stub: request shape, response checks, failures."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from threading import Thread
+import time
+from urllib.error import URLError
+
+import pytest
+
+from worker_rag.config import EMBEDDING_MODEL, GENERATION_MODEL, load_config
+from worker_rag.embedding import FakeEmbedding, OllamaEmbedding, build_embedding_port
+from worker_rag.generation import FakeGeneration, OllamaGeneration, build_generation_port
+from worker_rag.models import Chunk, WeaknessFlag
+
+CHUNK = Chunk(chunk_index=0, content="내용", doc_id="d", doc_title="t", id="chunk-a", source_path="a.md")
+FLAG = WeaknessFlag(evidence={"observed": 70.0}, severity="warning", tag="unstable_pitch")
+
+
+@pytest.fixture()
+def server():
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers["Content-Length"])
+            stub.requests.append((self.path, json.loads(self.rfile.read(length))))
+            time.sleep(stub.delay_s)
+            body = json.dumps(stub.reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except BrokenPipeError:
+                pass
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    stub = HTTPServer(("127.0.0.1", 0), Handler)
+    stub.requests, stub.reply, stub.delay_s = [], {}, 0.0
+    stub.url = f"http://127.0.0.1:{stub.server_port}"
+    Thread(target=stub.serve_forever, daemon=True).start()
+    yield stub
+    stub.shutdown()
+    stub.server_close()
+
+
+def test_generation_requests_schema_without_thinking_and_parses_the_answer(server) -> None:
+    server.reply = {"message": {"content": '{"body": "본문", "cited_chunk_ids": ["chunk-a"]}'}}
+
+    result = OllamaGeneration(base_url=server.url, model="m", timeout_s=5).generate(
+        context=[CHUNK], flags=[FLAG], system_prompt="system"
+    )
+
+    path, request = server.requests[0]
+    assert (result.body, result.cited_chunk_ids) == ("본문", ["chunk-a"])
+    assert path == "/api/chat"
+    assert request["model"] == "m"
+    assert request["think"] is False and request["stream"] is False
+    assert request["format"]["required"] == ["body", "cited_chunk_ids"]
+    assert request["options"]["temperature"] == 0
+    assert "chunk-a" in request["messages"][0]["content"]
+
+
+def test_truncated_generation_is_an_error_not_feedback(server) -> None:
+    server.reply = {"message": {"content": '{"body": "잘린'}, "done_reason": "length"}
+
+    with pytest.raises(ValueError, match="valid JSON"):
+        OllamaGeneration(base_url=server.url, model="m", timeout_s=5).generate(
+            context=[CHUNK], flags=[FLAG], system_prompt="system"
+        )
+
+
+def test_embedding_rejects_wrong_dimension_and_missing_vectors(server) -> None:
+    port = OllamaEmbedding(base_url=server.url, expected_dim=2, model="m", timeout_s=5)
+    server.reply = {"embeddings": [[0.6, 0.8]]}
+    assert port.embed(["a"]) == [[0.6, 0.8]]
+    assert server.requests[0] == ("/api/embed", {"input": ["a"], "model": "m", "truncate": False})
+
+    with pytest.raises(ValueError, match="one embedding per input"):
+        port.embed(["a", "b"])
+    server.reply = {"embeddings": [[0.6, 0.8, 0.0]]}
+    with pytest.raises(ValueError, match="dimension 3"):
+        port.embed(["a"])
+
+
+def test_stopped_or_slow_server_raises_so_the_job_stays_pending(server) -> None:
+    server.reply, server.delay_s = {"embeddings": [[1.0]]}, 0.5
+    with pytest.raises(TimeoutError):
+        OllamaEmbedding(base_url=server.url, expected_dim=1, model="m", timeout_s=0.1).embed(["a"])
+    with pytest.raises(URLError):
+        OllamaEmbedding(base_url="http://127.0.0.1:1", expected_dim=1, model="m", timeout_s=1).embed(["a"])
+
+
+@pytest.fixture()
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in ("WORKER_RAG_FAKE_PROVIDERS", "EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "GENERATION_PROVIDER", "GENERATION_MODEL", "SIMILARITY_THRESHOLD"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_default_providers_are_local_models(clean_env: pytest.MonkeyPatch) -> None:
+    config = load_config()
+
+    assert (config.embedding_model, config.generation_model) == (EMBEDDING_MODEL, GENERATION_MODEL)
+    assert config.similarity_threshold == 0.53
+    assert isinstance(build_embedding_port(config), OllamaEmbedding)
+    assert isinstance(build_generation_port(config), OllamaGeneration)
+    # One embedding and one generation call must finish before the job is reclaimed.
+    assert 2 * config.ollama_timeout_s * 1000 < config.xautoclaim_min_idle_ms
+
+
+def test_fake_output_is_labelled_fake_even_when_a_model_is_named(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("WORKER_RAG_FAKE_PROVIDERS", "true")
+    clean_env.setenv("EMBEDDING_MODEL", "bge-m3")
+    clean_env.setenv("GENERATION_MODEL", "gemma4:26b-a4b-it-qat")
+    config = load_config()
+
+    assert (config.embedding_model, config.generation_model) == ("fake-hash", "fake")
+    assert config.similarity_threshold == 0.30
+    assert isinstance(build_embedding_port(config), FakeEmbedding)
+    assert isinstance(build_generation_port(config), FakeGeneration)
+
+
+def test_vertex_needs_a_model_name_and_unknown_providers_are_rejected(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("GENERATION_PROVIDER", "vertex")
+    with pytest.raises(ValueError, match="GENERATION_MODEL is required"):
+        load_config()
+    clean_env.setenv("GENERATION_PROVIDER", "gemini")
+    with pytest.raises(ValueError, match="GENERATION_PROVIDER must be one of"):
+        load_config()

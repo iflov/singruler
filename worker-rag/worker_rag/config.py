@@ -3,10 +3,28 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 
-EMBEDDING_MODEL = "text-embedding-3-large"
-EMBEDDING_DIM = 3072
-GENERATION_MODEL = "gemini-2.5-flash"
-SIMILARITY_THRESHOLD = 0.30
+EMBEDDING_MODEL = "bge-m3"
+EMBEDDING_DIM = 1024
+GENERATION_MODEL = "gemma4:26b-a4b-it-qat"
+# Fake output is stored under its own name so it is never mistaken for, or
+# reused as, the output of a real model.
+FAKE_EMBEDDING_MODEL = "fake-hash"
+FAKE_GENERATION_MODEL = "fake"
+DEFAULT_EMBEDDING_MODELS = {
+    "fake": FAKE_EMBEDDING_MODEL,
+    "ollama": EMBEDDING_MODEL,
+    "openai": "text-embedding-3-large",
+}
+# Vertex has no default: its model names retire, so the operator must name one.
+DEFAULT_GENERATION_MODELS = {
+    "fake": FAKE_GENERATION_MODEL,
+    "ollama": GENERATION_MODEL,
+    "vertex": None,
+}
+# Cosine ranges differ per model, so the no-evidence gate does too. bge-m3 on the
+# current KB: weakness-flag queries score >= 0.576, off-topic questions <= 0.479.
+# Measure again when the embedding model or the KB changes.
+DEFAULT_SIMILARITY_THRESHOLDS = {"fake": 0.30, "ollama": 0.53, "openai": 0.30}
 RETRIEVE_K = 6
 TOP_K = 4
 RRF_K = 60
@@ -41,6 +59,12 @@ class WorkerConfig:
     max_retries: int = 3
     dlq_stream: str = "feedback:dlq"
     reclaim_count: int = 10
+    embedding_provider: str = "ollama"
+    generation_provider: str = "ollama"
+    ollama_url: str = "http://localhost:11434"
+    # One job makes one embedding and one generation call. Both timeouts together
+    # must stay below xautoclaim_min_idle_ms, or a slow job is reclaimed and run twice.
+    ollama_timeout_s: float = 120.0
 
 
 def _optional_env(name: str) -> str | None:
@@ -57,7 +81,26 @@ def _bool_env(name: str, default: bool = False) -> bool:
     return value.lower() in {"1", "true", "yes", "on"}
 
 
+def _provider(name: str, fake: bool, defaults: dict[str, str | None]) -> str:
+    provider = "fake" if fake else (_optional_env(name) or "ollama")
+    if provider not in defaults:
+        raise ValueError(f"{name} must be one of {sorted(defaults)}, got {provider!r}")
+    return provider
+
+
+def _model(name: str, provider: str, defaults: dict[str, str | None]) -> str:
+    if provider == "fake":
+        return str(defaults["fake"])
+    model = _optional_env(name) or defaults[provider]
+    if model is None:
+        raise ValueError(f"{name} is required for provider {provider!r}")
+    return model
+
+
 def load_config() -> WorkerConfig:
+    fake_providers = _bool_env("WORKER_RAG_FAKE_PROVIDERS")
+    embedding_provider = _provider("EMBEDDING_PROVIDER", fake_providers, DEFAULT_EMBEDDING_MODELS)
+    generation_provider = _provider("GENERATION_PROVIDER", fake_providers, DEFAULT_GENERATION_MODELS)
     return WorkerConfig(
         redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
         pg_dsn=os.getenv("PG_DSN", "postgresql://app:app@localhost:5432/app"),
@@ -67,16 +110,19 @@ def load_config() -> WorkerConfig:
         worker_once=_bool_env("WORKER_ONCE"),
         block_ms=int(os.getenv("WORKER_BLOCK_MS", "5000")),
         kb_dir=os.getenv("KB_DIR", "kb"),
-        fake_providers=_bool_env("WORKER_RAG_FAKE_PROVIDERS"),
+        fake_providers=fake_providers,
         openai_api_key=_optional_env("OPENAI_API_KEY"),
         vertex_project=_optional_env("VERTEX_PROJECT") or _optional_env("GOOGLE_CLOUD_PROJECT"),
         vertex_location=_optional_env("VERTEX_LOCATION")
         or _optional_env("GOOGLE_CLOUD_LOCATION")
         or "us-central1",
-        embedding_model=os.getenv("EMBEDDING_MODEL", EMBEDDING_MODEL),
+        embedding_model=_model("EMBEDDING_MODEL", embedding_provider, DEFAULT_EMBEDDING_MODELS),
         embedding_dim=int(os.getenv("EMBEDDING_DIM", str(EMBEDDING_DIM))),
-        generation_model=os.getenv("GENERATION_MODEL", GENERATION_MODEL),
-        similarity_threshold=float(os.getenv("SIMILARITY_THRESHOLD", str(SIMILARITY_THRESHOLD))),
+        generation_model=_model("GENERATION_MODEL", generation_provider, DEFAULT_GENERATION_MODELS),
+        similarity_threshold=float(
+            _optional_env("SIMILARITY_THRESHOLD")
+            or DEFAULT_SIMILARITY_THRESHOLDS[embedding_provider]
+        ),
         retrieve_k=int(os.getenv("RETRIEVE_K", str(RETRIEVE_K))),
         top_k=int(os.getenv("TOP_K", str(TOP_K))),
         rrf_k=int(os.getenv("RRF_K", str(RRF_K))),
@@ -84,5 +130,9 @@ def load_config() -> WorkerConfig:
         max_retries=int(os.getenv("FEEDBACK_MAX_RETRIES", "3")),
         dlq_stream=os.getenv("FEEDBACK_DLQ_STREAM", "feedback:dlq"),
         reclaim_count=int(os.getenv("XAUTOCLAIM_COUNT", "10")),
+        embedding_provider=embedding_provider,
+        generation_provider=generation_provider,
+        ollama_url=_optional_env("OLLAMA_URL") or "http://localhost:11434",
+        ollama_timeout_s=float(os.getenv("OLLAMA_TIMEOUT_S", "120")),
     )
 

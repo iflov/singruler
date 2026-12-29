@@ -199,13 +199,19 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       VERTEX_PROJECT: ${VERTEX_PROJECT:-}
       VERTEX_LOCATION: ${VERTEX_LOCATION:-us-central1}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-large}
-      EMBEDDING_DIM: ${EMBEDDING_DIM:-3072}
-      GENERATION_MODEL: ${GENERATION_MODEL:-gemini-2.5-flash}
-      SIMILARITY_THRESHOLD: ${SIMILARITY_THRESHOLD:-0.30}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      GENERATION_PROVIDER: ${GENERATION_PROVIDER:-ollama}
+      GENERATION_MODEL: ${GENERATION_MODEL:-}
+      OLLAMA_URL: ${WORKER_RAG_OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-120}
+      SIMILARITY_THRESHOLD: ${SIMILARITY_THRESHOLD:-}
       RETRIEVE_K: ${RETRIEVE_K:-6}
       TOP_K: ${TOP_K:-4}
       RRF_K: ${RRF_K:-60}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     volumes:
       - ./kb:/app/kb:ro
 

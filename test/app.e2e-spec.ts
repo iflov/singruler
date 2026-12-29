@@ -158,7 +158,7 @@ async function waitForStreamLength(
   throw new Error(`Timed out waiting for ${stream} length to become ${expectedLength}`);
 }
 
-function zeroVectorLiteral(dim = 3072): string {
+function zeroVectorLiteral(dim = 1024): string {
   return `[${Array.from({ length: dim }, () => '0').join(',')}]`;
 }
 
@@ -1041,7 +1041,7 @@ describe('AppController (e2e)', () => {
         INSERT INTO kb_chunks (
           id, doc_id, chunk_index, content, content_hash, embedding, embedding_model
         )
-        VALUES ($1, $2, 0, $3, $4, $5::vector, 'text-embedding-3-large')
+        VALUES ($1, $2, 0, $3, $4, $5::vector, 'bge-m3')
       `,
       [
         chunkId,
@@ -1054,7 +1054,7 @@ describe('AppController (e2e)', () => {
     await dataSource.query(
       `
         INSERT INTO feedback (id, session_id, body, model, status, flags_hash)
-        VALUES ($1, $2, $3, 'gemini-2.5-flash', 'grounded', $4)
+        VALUES ($1, $2, $3, 'gemma4:26b-a4b-it-qat', 'grounded', $4)
       `,
       [feedbackId, sessionId, '호흡 압력을 먼저 안정화하세요.', 'f'.repeat(64)],
     );
@@ -1085,7 +1085,7 @@ describe('AppController (e2e)', () => {
         ],
         flagsHash: 'f'.repeat(64),
         id: feedbackId,
-        model: 'gemini-2.5-flash',
+        model: 'gemma4:26b-a4b-it-qat',
         sessionId,
         status: 'grounded',
       },
