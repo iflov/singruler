@@ -1,8 +1,8 @@
 import './globals.css';
 
-import Link from 'next/link';
 import type { ReactNode } from 'react';
 
+import { Navigation } from '../components/Navigation';
 import { Providers } from './providers';
 
 export const metadata = {
@@ -16,14 +16,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <Providers>
           <main className="shell">
-            <nav className="nav">
-              <Link href="/">SingRuler</Link>
-              <div className="navLinks">
-                <Link href="/login">로그인</Link>
-                <Link href="/sessions">세션</Link>
-                <Link href="/trends">추세</Link>
-              </div>
-            </nav>
+            <Navigation />
             {children}
           </main>
         </Providers>

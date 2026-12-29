@@ -7,9 +7,11 @@ from typing import Any, Mapping
 
 from redis import Redis
 from redis.exceptions import ResponseError
+from soundfile import LibsndfileError
 
 from .config import WorkerConfig, load_config
 from .db import is_analysis_job_completed, mark_failed, mark_processing, save_metrics_and_flags
+from .errors import AudioInputError
 from . import metrics as worker_metrics
 from .processor import analyze
 from .rules import apply_rules
@@ -155,7 +157,7 @@ def move_to_dlq(
         },
     )
     if session_id is not None:
-        mark_failed(config, session_id)
+        mark_failed(config, session_id, "processing_failed")
     acknowledge_and_delete(redis_client, config, message_id)
     worker_metrics.jobs_failed.inc()
     logger.warning(
@@ -187,7 +189,17 @@ def process_message(
             return
 
         mark_processing(config, session_id)
-        metrics = analyze(config, object_key)
+        try:
+            metrics = analyze(config, object_key)
+        except (AudioInputError, LibsndfileError) as error:
+            # SoundFile reads from downloaded bytes in memory. An error here
+            # means the opened audio could not be decoded by libsndfile.
+            reason = error.failure_reason if isinstance(error, AudioInputError) else "audio_unreadable"
+            mark_failed(config, session_id, reason)
+            acknowledge_and_delete(redis_client, config, message_id)
+            worker_metrics.jobs_failed.inc()
+            logger.warning("Rejected audio for session %s (%s): %s", session_id, reason, error)
+            return
         flags = apply_rules(metrics)
         save_metrics_and_flags(config, session_id, metrics, flags, outbox_id=outbox_id)
         acknowledge_and_delete(redis_client, config, message_id)

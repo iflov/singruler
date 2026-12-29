@@ -12,14 +12,14 @@ export const TREND_METRICS = [
 export type TrendMetric = (typeof TREND_METRICS)[number];
 
 export const TREND_METRIC_LABELS: Record<TrendMetric, string> = {
-  duration_s: 'Duration (s)',
-  dynamic_range_st: 'Dynamic range (st)',
-  f0_max_hz: 'F0 max (Hz)',
-  f0_min_hz: 'F0 min (Hz)',
-  longest_sustain_s: 'Longest sustain (s)',
-  pitch_stability_cents: 'Pitch stability (cents)',
-  voiced_frame_count: 'Voiced frames',
-  voiced_ratio: 'Voiced ratio',
+  duration_s: '분석한 길이(초)',
+  dynamic_range_st: '음역 넓이(반음)',
+  f0_max_hz: '가장 높은 음(Hz)',
+  f0_min_hz: '가장 낮은 음(Hz)',
+  longest_sustain_s: '가장 길게 유지한 음(초)',
+  pitch_stability_cents: '음 흔들림(센트)',
+  voiced_frame_count: '음높이를 찾은 구간 수',
+  voiced_ratio: '목소리가 있는 비율',
 };
 
 export interface SessionMetricResponse {
@@ -40,17 +40,20 @@ export interface WeaknessFlagResponse {
   createdAt: string;
   evidence: Record<string, unknown>;
   id: string;
-  severity: 'warning' | 'critical';
+  severity: string;
   tag: string;
 }
 
 export interface SessionResponse {
   contentType: string | null;
   createdAt: string;
+  failureReason: string | null;
   id: string;
+  memo: string | null;
   metric: SessionMetricResponse | null;
   objectKey: string;
   originalFilename: string | null;
+  songTitle: string | null;
   status: string;
   updatedAt: string;
   weaknessFlags: WeaknessFlagResponse[];
@@ -97,6 +100,7 @@ export interface TrendPoint {
   analyzerVersion: string | null;
   recordedAt: string;
   sessionId: string;
+  songTitle: string | null;
   value: number;
 }
 

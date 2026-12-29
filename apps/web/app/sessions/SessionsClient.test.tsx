@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FeedbackRequestsProvider } from '../../lib/feedback-requests';
+import type * as SessionFlows from '../../lib/sessions';
 import type { FeedbackResponse, SessionResponse } from '../../lib/types';
 import { SessionsClient } from './SessionsClient';
 
@@ -33,17 +34,22 @@ vi.mock('../../lib/auth', () => ({
 
 vi.mock('../../lib/api', () => ({ apiFetch: mocks.apiFetch }));
 
-vi.mock('../../lib/sessions', () => ({
-  enqueueFeedback: mocks.enqueueFeedback,
-  getFeedback: mocks.getFeedback,
-  shouldPollSessions: () => false,
-  uploadAudioFile: mocks.uploadAudioFile,
-}));
+vi.mock('../../lib/sessions', async (importOriginal) => {
+  const original = await importOriginal<typeof SessionFlows>();
+  return {
+    ...original,
+    enqueueFeedback: mocks.enqueueFeedback,
+    getFeedback: mocks.getFeedback,
+    uploadAudioFile: mocks.uploadAudioFile,
+  };
+});
 
 const analyzedSession: SessionResponse = {
   contentType: 'audio/wav',
   createdAt: '2026-01-01T00:00:00.000Z',
+  failureReason: null,
   id: 'session-1',
+  memo: null,
   metric: {
     analyzerVersion: 'pyin-1',
     createdAt: '2026-01-01T00:01:00.000Z',
@@ -59,12 +65,19 @@ const analyzedSession: SessionResponse = {
   },
   objectKey: 'users/user-1/sessions/session-1/recording.wav',
   originalFilename: 'demo.wav',
+  songTitle: null,
   status: 'analyzed',
   updatedAt: '2026-01-01T00:01:00.000Z',
   weaknessFlags: [
     {
       createdAt: '2026-01-01T00:01:00.000Z',
-      evidence: { observed: 3.2, threshold: 4 },
+      evidence: {
+        analyzer_version: 'pyin-1',
+        comparator: '<',
+        metric: 'dynamic_range_st',
+        observed: 3.2,
+        threshold: 4,
+      },
       id: 'flag-1',
       severity: 'warning',
       tag: 'narrow_range',
@@ -116,13 +129,91 @@ describe('SessionsClient', () => {
 
     await waitFor(() => expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible());
     expect(screen.getAllByText('demo.wav')).toHaveLength(2);
-    expect(screen.getByText('최저 F0')).toBeVisible();
+    expect(screen.getByText('가장 낮은 음(Hz)')).toBeVisible();
     expect(screen.getByText(/220/)).toBeVisible();
-    expect(screen.getByText('narrow_range')).toBeVisible();
-    expect(screen.getByText(/observed: 3.2/)).toBeVisible();
+    expect(screen.getByText('음역이 좁아요')).toBeVisible();
+    expect(screen.getByText('주의')).toBeVisible();
+    expect(screen.getByText(/측정값 3.2반음 · 기준 4반음 미만/)).toBeVisible();
+    expect(screen.queryByText(/metric:|narrow_range|pyin-1|gemini-2.5-flash/)).toBeNull();
     expect(screen.getByText('Breath')).toBeVisible();
     expect(screen.getByText('breath.md')).toBeVisible();
     expect(screen.getByText('조용한 어택으로 시작하세요.')).toBeVisible();
+  });
+
+  function showSession(session: SessionResponse) {
+    mocks.apiFetch.mockResolvedValue({ items: [session], nextCursor: null });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={client}>
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([
+    [null, 4.5, '이번 분석 기준에서 표시할 약점이 없습니다.'],
+    [null, null, '음높이를 충분히 찾지 못해 약점을 판단하지 못했습니다.'],
+  ])(
+    'hides stale feedback when there are no flags (pitch %s, sustain %s)',
+    async (pitch, sustain, message) => {
+      mocks.getFeedback.mockResolvedValue({ ...feedback, body: 'KB를 보강한 뒤 다시' });
+      showSession({
+        ...analyzedSession,
+        metric: {
+          ...analyzedSession.metric!,
+          longestSustainS: sustain,
+          pitchStabilityCents: pitch,
+        },
+        weaknessFlags: [],
+      });
+
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(screen.getAllByText('판단하지 못함').length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByText(/KB를 보강/)).toBeNull();
+      expect(screen.queryByRole('button', { name: '피드백 생성' })).toBeNull();
+    },
+  );
+
+  it('shows that an hour-old pending upload did not finish', async () => {
+    showSession({ ...analyzedSession, metric: null, status: 'pending', weaknessFlags: [] });
+
+    expect(await screen.findByText(/업로드가 끝나지 않았습니다/)).toBeVisible();
+    expect(screen.queryByText(/자동 갱신됩니다/)).toBeNull();
+  });
+
+  it('stops refetching when an unchanged pending session crosses an hour', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:59:59.000Z'));
+    showSession({ ...analyzedSession, metric: null, status: 'pending', weaknessFlags: [] });
+    await advance(10);
+    expect(screen.getByText(/자동 갱신됩니다/)).toBeVisible();
+
+    await advance(2_000);
+    expect(screen.getByText(/업로드가 끝나지 않았습니다/)).toBeVisible();
+    const polls = mocks.apiFetch.mock.calls.length;
+    expect(polls).toBeGreaterThan(1);
+    await advance(10_000);
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(polls);
+  });
+
+  it.each([
+    ['audio_too_long', '녹음이 너무 깁니다.'],
+    ['audio_unreadable', '녹음 파일을 읽을 수 없습니다.'],
+    ['processing_failed', '분석에 실패했습니다.'],
+    ['new_failure_code', '분석에 실패했습니다.'],
+    [null, '분석에 실패했습니다.'],
+  ])('provides a next step for failure code %s', async (failureReason, message) => {
+    showSession({
+      ...analyzedSession,
+      failureReason,
+      metric: null,
+      status: 'failed',
+      weaknessFlags: [],
+    });
+
+    expect(await screen.findByText(new RegExp(message))).toHaveTextContent(/올려 주세요/);
   });
 
   it.each(['grounded', 'no_evidence'] as const)(
@@ -661,7 +752,9 @@ describe('SessionsClient', () => {
       ...analyzedSession,
       id: 'session-2',
       metric: null,
+      memo: '<b>두 번째 녹음</b>',
       originalFilename: 'new-take.wav',
+      songTitle: '여름밤',
       status: 'uploaded',
       weaknessFlags: [],
     };
@@ -677,8 +770,15 @@ describe('SessionsClient', () => {
     await screen.findByRole('button', { name: '피드백 생성' });
 
     const input = document.querySelector('input[name="audio"]') as HTMLInputElement;
+    const file = new File(['a'], 'new-take.wav', { type: 'audio/wav' });
     Object.defineProperty(input, 'files', {
-      value: [new File(['a'], 'new-take.wav', { type: 'audio/wav' })],
+      value: [file],
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: /곡 이름/ }), {
+      target: { value: uploaded.songTitle },
+    });
+    fireEvent.change(screen.getByRole('textbox', { name: /메모/ }), {
+      target: { value: uploaded.memo },
     });
     fireEvent.submit(input.closest('form') as HTMLFormElement);
 
@@ -686,5 +786,11 @@ describe('SessionsClient', () => {
     // the URL param used to hide the new upload's progress.
     await waitFor(() => expect(screen.getByText('분석 중입니다.', { exact: false })).toBeVisible());
     expect(mocks.replace).toHaveBeenCalledWith('/sessions?id=session-2');
+    expect(mocks.uploadAudioFile).toHaveBeenCalledWith(file, {
+      memo: uploaded.memo,
+      songTitle: uploaded.songTitle,
+    });
+    expect(screen.getAllByText('여름밤')).toHaveLength(2);
+    expect(screen.getAllByText('<b>두 번째 녹음</b>')).toHaveLength(2);
   });
 });

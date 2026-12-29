@@ -14,33 +14,36 @@ import { apiFetch } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { type FeedbackRequest, useFeedbackRequests } from '../../lib/feedback-requests';
 import {
+  formatEvidence,
+  sessionFailureMessage,
+  sessionStatusLabel,
+  severityLabel,
+  weaknessLabel,
+} from '../../lib/session-display';
+import {
   enqueueFeedback,
   getFeedback,
+  isExpiredUpload,
   shouldPollSessions,
   uploadAudioFile,
 } from '../../lib/sessions';
-import type {
-  FeedbackResponse,
-  SessionMetricResponse,
-  SessionPageResponse,
-  SessionResponse,
+import {
+  type FeedbackResponse,
+  type SessionPageResponse,
+  type SessionResponse,
+  TREND_METRIC_LABELS,
 } from '../../lib/types';
 
-const METRIC_ROWS: Array<{
-  key: keyof Omit<SessionMetricResponse, 'createdAt' | 'id'>;
-  label: string;
-  unit?: string;
-}> = [
-  { key: 'analyzerVersion', label: '분석 버전' },
-  { key: 'pitchStabilityCents', label: 'Pitch stability', unit: 'cents' },
-  { key: 'f0MinHz', label: '최저 F0', unit: 'Hz' },
-  { key: 'f0MaxHz', label: '최고 F0', unit: 'Hz' },
-  { key: 'longestSustainS', label: '최장 지속', unit: 's' },
-  { key: 'dynamicRangeSt', label: 'Dynamic range', unit: 'st' },
-  { key: 'voicedRatio', label: 'Voiced ratio' },
-  { key: 'durationS', label: '분석 길이', unit: 's' },
-  { key: 'voicedFrameCount', label: 'Voiced frames' },
-];
+const METRIC_ROWS = [
+  ['pitchStabilityCents', 'pitch_stability_cents'],
+  ['longestSustainS', 'longest_sustain_s'],
+  ['f0MinHz', 'f0_min_hz'],
+  ['f0MaxHz', 'f0_max_hz'],
+  ['dynamicRangeSt', 'dynamic_range_st'],
+  ['voicedRatio', 'voiced_ratio'],
+  ['durationS', 'duration_s'],
+  ['voicedFrameCount', 'voiced_frame_count'],
+] as const;
 const FEEDBACK_SLOW_MS = 2 * 60_000;
 // The RAG worker gives up on a failing job after about 15 minutes, or later when
 // jobs queue up behind it. The API does not report that, so the client stops here.
@@ -81,10 +84,16 @@ export function SessionsClient() {
       shouldPollSessions(query.state.data?.pages.flatMap((page) => page.items)) ? 2_000 : false,
   });
   const sessions = sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  // Subscribe to successful polls even when their data is unchanged. A pending
+  // session can expire without a server-side status update.
+  const sessionNow = Math.max(Date.now(), sessionsQuery.dataUpdatedAt);
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const feedbackRequest = selected === null ? undefined : feedbackRequests[selected.id];
   const feedbackQuery = useQuery({
-    enabled: selected?.status === 'analyzed',
+    enabled:
+      status === 'authenticated' &&
+      selected?.status === 'analyzed' &&
+      selected.weaknessFlags.length > 0,
     queryFn: () => getFeedback(selected?.id ?? ''),
     queryKey: ['feedback', selected?.id],
     refetchInterval: (query) => {
@@ -151,7 +160,13 @@ export function SessionsClient() {
 
     setUploading(true);
     try {
-      const session = await uploadAudioFile(file);
+      const input = new FormData(form);
+      const memo = input.get('memo');
+      const songTitle = input.get('songTitle');
+      const session = await uploadAudioFile(file, {
+        memo: typeof memo === 'string' ? memo : '',
+        songTitle: typeof songTitle === 'string' ? songTitle : '',
+      });
       queryClient.setQueryData<InfiniteData<SessionPageResponse, string | null>>(
         ['sessions', user?.id],
         (current) => {
@@ -242,9 +257,19 @@ export function SessionsClient() {
     <div className="stack">
       <section className="card">
         <h1>음원 분석</h1>
-        <p className="muted">직접 녹음한 오디오를 업로드하면 분석 상태와 결과가 자동 갱신됩니다.</p>
         <form className="uploadForm" onSubmit={(event) => void handleUpload(event)}>
-          <input accept="audio/*" className="input" name="audio" type="file" />
+          <label className="uploadField">
+            내 녹음 파일
+            <input accept="audio/*" className="input" name="audio" type="file" />
+          </label>
+          <label className="uploadField">
+            곡 이름 (선택)
+            <input className="input" name="songTitle" type="text" />
+          </label>
+          <label className="uploadField">
+            한 줄 메모 (선택)
+            <input className="input" name="memo" type="text" />
+          </label>
           <button className="button" disabled={uploading} type="submit">
             {uploading ? '업로드 중...' : '업로드하고 분석 시작'}
           </button>
@@ -271,10 +296,13 @@ export function SessionsClient() {
                       href={`/sessions?id=${session.id}`}
                       onClick={() => setUploadedSessionId(null)}
                     >
-                      <strong>{session.originalFilename ?? '이름 없는 녹음'}</strong>
+                      <strong>
+                        {session.songTitle ?? session.originalFilename ?? '이름 없는 녹음'}
+                      </strong>
                       <span className={`statusBadge status-${session.status}`}>
-                        {session.status}
+                        {sessionStatusLabel(session, sessionNow)}
                       </span>
+                      {session.memo ? <small className="sessionText">{session.memo}</small> : null}
                       <small>{new Date(session.createdAt).toLocaleString()}</small>
                     </Link>
                   </li>
@@ -310,6 +338,7 @@ export function SessionsClient() {
               onFeedbackRequest={() => void handleFeedbackRequest()}
               queueingFeedback={feedbackRequest?.phase === 'sending'}
               session={selected}
+              sessionNow={sessionNow}
             />
           )}
         </div>
@@ -326,6 +355,7 @@ function SessionDetail({
   onFeedbackRequest,
   queueingFeedback,
   session,
+  sessionNow,
 }: {
   feedback: FeedbackResponse | null | undefined;
   feedbackError: string | null;
@@ -334,17 +364,34 @@ function SessionDetail({
   onFeedbackRequest: () => void;
   queueingFeedback: boolean;
   session: SessionResponse;
+  sessionNow: number;
 }) {
+  const expiredUpload = isExpiredUpload(session, sessionNow);
+  const analyzed = session.status === 'analyzed';
+  const failed = session.status === 'failed';
+  const hasWeaknesses = session.weaknessFlags.length > 0;
+  const pitchUnknown =
+    session.metric === null ||
+    (session.metric.pitchStabilityCents === null && session.metric.longestSustainS === null);
   return (
     <div className="stack compactStack">
       <div>
-        <strong>{session.originalFilename ?? session.id}</strong>{' '}
-        <span className={`statusBadge status-${session.status}`}>{session.status}</span>
+        <strong className="sessionText">
+          {session.songTitle ?? session.originalFilename ?? '이름 없는 녹음'}
+        </strong>{' '}
+        <span className={`statusBadge status-${session.status}`}>
+          {sessionStatusLabel(session, sessionNow)}
+        </span>
+        {session.songTitle && session.originalFilename ? (
+          <p className="muted">{session.originalFilename}</p>
+        ) : null}
+        {session.memo ? <p className="sessionText">{session.memo}</p> : null}
       </div>
-      {session.status === 'failed' ? (
-        <p className="error">분석에 실패했습니다. 잠시 후 다시 업로드해 주세요.</p>
+      {failed ? <p className="error">{sessionFailureMessage(session.failureReason)}</p> : null}
+      {expiredUpload ? (
+        <p className="muted">업로드가 끝나지 않았습니다. 녹음 파일을 다시 올려 주세요.</p>
       ) : null}
-      {session.status !== 'analyzed' && session.status !== 'failed' ? (
+      {shouldPollSessions([session], sessionNow) ? (
         <p className="muted">분석 중입니다. 완료될 때까지 이 화면이 자동 갱신됩니다.</p>
       ) : null}
 
@@ -354,36 +401,40 @@ function SessionDetail({
           <p className="muted">아직 생성된 지표가 없습니다.</p>
         ) : (
           <dl className="metricGrid">
-            {METRIC_ROWS.map(({ key, label, unit }) => (
+            {METRIC_ROWS.map(([key, label]) => (
               <div key={key}>
-                <dt>{label}</dt>
-                <dd>
-                  {session.metric?.[key] ?? '-'} {session.metric?.[key] === null ? '' : unit}
-                </dd>
+                <dt>{TREND_METRIC_LABELS[label]}</dt>
+                <dd>{session.metric?.[key] ?? '판단하지 못함'}</dd>
               </div>
             ))}
           </dl>
         )}
       </section>
 
-      <section>
-        <h3>약점 플래그</h3>
-        {session.weaknessFlags.length === 0 ? (
-          <p className="muted">감지된 약점 플래그가 없습니다.</p>
-        ) : (
-          <div className="flagList">
-            {session.weaknessFlags.map((flag) => (
-              <article className="flagCard" key={flag.id}>
-                <strong>{flag.tag}</strong>
-                <span className="statusBadge">{flag.severity}</span>
-                <p>{formatEvidence(flag.evidence)}</p>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
+      {analyzed ? (
+        <section>
+          <h3>약점</h3>
+          {!hasWeaknesses ? (
+            <p className="muted">
+              {pitchUnknown
+                ? '음높이를 충분히 찾지 못해 약점을 판단하지 못했습니다.'
+                : '이번 분석 기준에서 표시할 약점이 없습니다.'}
+            </p>
+          ) : (
+            <div className="flagList">
+              {session.weaknessFlags.map((flag) => (
+                <article className="flagCard" key={flag.id}>
+                  <strong>{weaknessLabel(flag.tag)}</strong>
+                  <span className="statusBadge">{severityLabel(flag.severity)}</span>
+                  <p>{formatEvidence(flag.evidence)}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
 
-      {session.status === 'analyzed' ? (
+      {analyzed && hasWeaknesses ? (
         <section>
           <div className="sectionHeader">
             <h3>근거 기반 피드백</h3>
@@ -403,7 +454,7 @@ function SessionDetail({
                 ? '아직 생성된 피드백이 없습니다.'
                 : feedbackSlow
                   ? '아직 처리 중입니다. 완료되면 자동으로 표시되니 다시 요청하지 않아도 됩니다.'
-                  : 'RAG 워커가 근거를 검색하고 있습니다.'}
+                  : '피드백에 참고할 연습 자료를 찾고 있습니다.'}
             </p>
           ) : (
             <>
@@ -427,14 +478,19 @@ function FeedbackCard({ feedback }: { feedback: FeedbackResponse }) {
   return (
     <article className="feedbackCard">
       <div className="sectionHeader">
-        <span className="statusBadge">{feedback.status}</span>
-        <small className="muted">{feedback.model}</small>
+        <span className="statusBadge">
+          {feedback.status === 'grounded'
+            ? '연습 자료 참고'
+            : feedback.status === 'no_evidence'
+              ? '참고할 연습 자료 없음'
+              : '피드백 상태를 확인할 수 없음'}
+        </span>
       </div>
       <small className="muted">만든 시각: {new Date(feedback.createdAt).toLocaleString()}</small>
       <p>{feedback.body}</p>
       <h4>출처</h4>
       {feedback.citations.length === 0 ? (
-        <p className="muted">검색 임계값을 넘긴 근거가 없어 출처가 없습니다.</p>
+        <p className="muted">이번 결과에 연결할 출처가 없습니다.</p>
       ) : (
         <ol className="citationList">
           {feedback.citations.map((citation) => (
@@ -489,10 +545,4 @@ function advanceFeedbackRequest(request: FeedbackRequest, now: number): Feedback
         : '아직 새 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 그대로면 다시 요청해 주세요.',
     phase: 'stopped',
   };
-}
-
-function formatEvidence(evidence: Record<string, unknown>): string {
-  return Object.entries(evidence)
-    .map(([key, value]) => `${key}: ${String(value)}`)
-    .join(' · ');
 }

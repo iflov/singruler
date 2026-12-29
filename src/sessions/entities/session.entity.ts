@@ -37,6 +37,15 @@ export class Session {
   @Column({ length: 128, name: 'content_type', nullable: true, type: 'varchar' })
   contentType!: string | null;
 
+  @Column({ length: 100, name: 'song_title', nullable: true, type: 'varchar' })
+  songTitle!: string | null;
+
+  @Column({ length: 200, name: 'memo', nullable: true, type: 'varchar' })
+  memo!: string | null;
+
+  @Column({ length: 32, name: 'failure_reason', nullable: true, type: 'varchar' })
+  failureReason!: string | null;
+
   @Column({ default: 'pending', length: 16, name: 'status', type: 'varchar' })
   status!: SessionStatus;
 

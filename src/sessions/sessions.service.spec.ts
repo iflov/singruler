@@ -13,9 +13,12 @@ function createSession(overrides: Partial<Session> = {}): Session {
   return {
     contentType: 'audio/wav',
     createdAt: CREATED_AT,
+    failureReason: null,
     id: 'session-1',
+    memo: null,
     objectKey: 'users/user-1/sessions/session-1/recording.wav',
     originalFilename: 'recording.wav',
+    songTitle: null,
     status: 'pending',
     updatedAt: UPDATED_AT,
     userId: 'user-1',
@@ -73,8 +76,10 @@ describe('SessionsService', () => {
     expect(repository.createPending).toHaveBeenCalledWith({
       contentType: 'audio/wav',
       id: result.sessionId,
+      memo: null,
       objectKey: `users/user-1/sessions/${result.sessionId}/recording.WAV`,
       originalFilename: 'Voice.Take.WAV',
+      songTitle: null,
       userId: 'user-1',
     });
     expect(repository.save).toHaveBeenCalledTimes(1);

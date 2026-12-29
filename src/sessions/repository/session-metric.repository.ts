@@ -9,6 +9,7 @@ export interface TrendRawRow {
   analyzerVersion: string | null;
   recordedAt: Date;
   sessionId: string;
+  songTitle: string | null;
   value: string | number;
 }
 
@@ -38,6 +39,7 @@ export class SessionMetricRepository {
       .innerJoin('metric.session', 'session')
       .select('session.id', 'sessionId')
       .addSelect('session.createdAt', 'recordedAt')
+      .addSelect('session.songTitle', 'songTitle')
       .addSelect(metricColumn, 'value')
       .addSelect('metric.analyzerVersion', 'analyzerVersion')
       .where('session.userId = :userId', { userId })

@@ -15,10 +15,9 @@ import type { TrendPoint } from '../lib/types';
 
 interface TrendChartProps {
   points: TrendPoint[];
-  versions: string[];
 }
 
-export function TrendChart({ points, versions }: TrendChartProps) {
+export function TrendChart({ points }: TrendChartProps) {
   if (points.length === 0) {
     return <div className="placeholder">분석된 세션 없음</div>;
   }
@@ -27,47 +26,47 @@ export function TrendChart({ points, versions }: TrendChartProps) {
     ...point,
     displayLabel: new Date(point.recordedAt).toLocaleString(),
   }));
-  const boundaries = chartData.flatMap((point, index) => {
-    if (index === 0 || point.analyzerVersion === chartData[index - 1]?.analyzerVersion) {
-      return [];
-    }
-
-    return [{ index, point }];
-  });
+  const boundaries = chartData.filter(
+    (point, index) => index > 0 && point.analyzerVersion !== chartData[index - 1]?.analyzerVersion,
+  );
 
   return (
     <div className="chartShell">
-      {versions.length > 1 ? (
+      {boundaries.length > 0 ? (
         <div className="versionNotice" data-testid="version-boundaries">
-          <strong>분석 버전 경계:</strong>
-          {boundaries.map((boundary) => (
-            <span data-testid="version-boundary" key={boundary.point.sessionId}>
-              {boundary.point.analyzerVersion ?? 'unknown'} @ {boundary.point.displayLabel}
+          <strong>분석 기준이 바뀐 시점</strong>
+          {boundaries.map((point) => (
+            <span data-testid="version-boundary" key={point.sessionId}>
+              {point.displayLabel}
             </span>
           ))}
+          <span>변경 전후의 값은 나누어 비교하세요.</span>
         </div>
       ) : null}
       <div className="chartCanvas" data-testid="trend-chart">
         {points.length === 1 ? (
-          <span aria-label="single trend point" data-testid="single-point-dot" />
+          <span aria-label="분석 결과 한 건" data-testid="single-point-dot" />
         ) : null}
         <ResponsiveContainer height={320} width="100%">
           <LineChart data={chartData} margin={{ bottom: 16, left: 8, right: 16, top: 16 }}>
             <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="recordedAt" tickFormatter={(value) => new Date(value).toLocaleString()} />
-            <YAxis domain={["auto", "auto"]} />
-            <Tooltip
-              formatter={(value) => [String(value), 'value']}
-              labelFormatter={(_, payload) => payload?.[0]?.payload?.recordedAt ?? ''}
+            <XAxis
+              dataKey="recordedAt"
+              tickFormatter={(value) => new Date(value).toLocaleString()}
             />
-            {boundaries.map((boundary) => (
+            <YAxis domain={['auto', 'auto']} />
+            <Tooltip
+              formatter={(value) => [String(value), '측정값']}
+              labelFormatter={(label) => new Date(String(label)).toLocaleString()}
+            />
+            {boundaries.map((point) => (
               <ReferenceLine
                 data-testid="chart-reference-line"
-                key={boundary.point.sessionId}
-                label={boundary.point.analyzerVersion ?? 'unknown'}
+                key={point.sessionId}
+                label="기준 변경"
                 stroke="#dc2626"
                 strokeDasharray="4 4"
-                x={boundary.point.recordedAt}
+                x={point.recordedAt}
               />
             ))}
             <Line
