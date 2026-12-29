@@ -45,6 +45,15 @@ const FEEDBACK_SLOW_MS = 2 * 60_000;
 // jobs queue up behind it. The API does not report that, so the client stops here.
 const FEEDBACK_GIVE_UP_MS = 20 * 60_000;
 
+interface FeedbackRequest {
+  error: string | null;
+  phase: 'sending' | 'waiting' | 'slow' | 'stopped' | 'failed';
+  // What the page showed when the user asked. It stays on screen until a
+  // feedback with another id arrives.
+  previous: FeedbackResponse | null;
+  requestedAt: number;
+}
+
 export function SessionsClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -54,14 +63,8 @@ export function SessionsClient() {
   const [uploadedSessionId, setUploadedSessionId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [queuedFeedback, setQueuedFeedback] = useState<{
-    previousId: string | null;
-    requestedAt: number;
-    sessionId: string;
-    slow: boolean;
-  } | null>(null);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [queueingFeedback, setQueueingFeedback] = useState(false);
+  // Keyed by session id, so requests for different sessions do not affect each other.
+  const [feedbackRequests, setFeedbackRequests] = useState<Record<string, FeedbackRequest>>({});
   // A fresh upload outranks the URL: every list entry is a `?id=` link, so once
   // the user has opened any session the param would otherwise pin the detail
   // pane to the old one and hide the new upload's analysis progress. Clicking a
@@ -88,57 +91,62 @@ export function SessionsClient() {
   });
   const sessions = sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [];
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
+  const feedbackRequest = selected === null ? undefined : feedbackRequests[selected.id];
   const feedbackQuery = useQuery({
     enabled: selected?.status === 'analyzed',
     queryFn: () => getFeedback(selected?.id ?? ''),
     queryKey: ['feedback', selected?.id],
     refetchInterval: (query) => {
       if (
-        queuedFeedback === null ||
-        selected?.id !== queuedFeedback.sessionId ||
-        isNewFeedback(query.state.data, queuedFeedback.previousId)
+        !isAwaitingFeedback(feedbackRequest) ||
+        isNewFeedback(query.state.data, feedbackRequest.previous)
       ) {
         return false;
       }
-      return queuedFeedback.slow ? 15_000 : 2_000;
+      return feedbackRequest.phase === 'slow' ? 15_000 : 2_000;
     },
     // Otherwise a hidden tab stops checking but still reaches the give-up timer.
     refetchIntervalInBackground: true,
   });
 
-  useEffect(() => {
-    if (queuedFeedback === null) {
-      return;
-    }
-    if (
-      selected?.id === queuedFeedback.sessionId &&
-      isNewFeedback(feedbackQuery.data, queuedFeedback.previousId)
-    ) {
-      setQueuedFeedback(null);
-      return;
-    }
+  const feedbackArrived =
+    feedbackRequest !== undefined &&
+    feedbackRequest.phase !== 'sending' &&
+    isNewFeedback(feedbackQuery.data, feedbackRequest.previous);
 
-    const deadline = queuedFeedback.slow ? FEEDBACK_GIVE_UP_MS : FEEDBACK_SLOW_MS;
-    const remaining = Math.max(0, deadline - (Date.now() - queuedFeedback.requestedAt));
-    // Both setters run from the timer callback rather than from inside a state
-    // updater: updaters must stay pure, and StrictMode invokes them twice.
-    const timer = window.setTimeout(() => {
-      if (!queuedFeedback.slow) {
-        setQueuedFeedback({ ...queuedFeedback, slow: true });
-        return;
-      }
-      if (selected?.id === queuedFeedback.sessionId) {
-        setFeedbackError(
-          queuedFeedback.previousId === null
-            ? '아직 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 없으면 다시 요청해 주세요.'
-            : '아직 새 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 그대로면 다시 요청해 주세요.',
+  useEffect(() => {
+    if (feedbackArrived && selected !== null) {
+      setFeedbackRequests((current) =>
+        Object.fromEntries(Object.entries(current).filter(([id]) => id !== selected.id)),
+      );
+    }
+  }, [feedbackArrived, selected?.id]);
+
+  // Runs for every waiting session, not only the one on screen.
+  useEffect(() => {
+    const deadlines = Object.values(feedbackRequests).filter(isAwaitingFeedback).map(nextDeadline);
+    if (deadlines.length === 0) {
+      return;
+    }
+    const timer = window.setTimeout(
+      () => {
+        // Read the clock here: state updaters must stay pure, and StrictMode
+        // invokes them twice.
+        const now = Date.now();
+        setFeedbackRequests((current) =>
+          Object.fromEntries(
+            Object.entries(current).map(([id, request]) => [
+              id,
+              advanceFeedbackRequest(request, now),
+            ]),
+          ),
         );
-      }
-      setQueuedFeedback(null);
-    }, remaining);
+      },
+      Math.max(0, Math.min(...deadlines) - Date.now()),
+    );
 
     return () => window.clearTimeout(timer);
-  }, [feedbackQuery.data, queuedFeedback, selected?.id]);
+  }, [feedbackRequests]);
 
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -196,28 +204,29 @@ export function SessionsClient() {
       return;
     }
 
-    setFeedbackError(null);
-    setQueueingFeedback(true);
+    const sessionId = selected.id;
+    const previous = feedbackQuery.data ?? feedbackRequest?.previous ?? null;
+    const update = (phase: FeedbackRequest['phase'], error: string | null = null) => {
+      const requestedAt = Date.now();
+      setFeedbackRequests((current) => ({
+        ...current,
+        [sessionId]: { error, phase, previous, requestedAt },
+      }));
+    };
+    update('sending');
     try {
       // Without force the RAG worker returns the cached grounded feedback for an
       // unchanged flags hash, so re-requesting an existing result is a no-op.
-      const previousId = feedbackQuery.data?.id ?? null;
-      await enqueueFeedback(selected.id, previousId !== null);
-      if (previousId === null) {
-        queryClient.setQueryData<FeedbackResponse | null>(['feedback', selected.id], null);
-      }
-      setQueuedFeedback({
-        previousId,
-        requestedAt: Date.now(),
-        sessionId: selected.id,
-        slow: false,
-      });
-      await queryClient.invalidateQueries({ queryKey: ['feedback', selected.id] });
+      await enqueueFeedback(sessionId, previous !== null);
     } catch (error) {
-      setFeedbackError(error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
-    } finally {
-      setQueueingFeedback(false);
+      update('failed', error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
+      return;
     }
+    if (previous === null) {
+      queryClient.setQueryData<FeedbackResponse | null>(['feedback', sessionId], null);
+    }
+    update('waiting');
+    await queryClient.invalidateQueries({ queryKey: ['feedback', sessionId] });
   }
 
   if (status === 'loading') {
@@ -290,18 +299,15 @@ export function SessionsClient() {
             <p className="muted">목록에서 세션을 선택하거나 새 음원을 업로드하세요.</p>
           ) : (
             <SessionDetail
-              feedback={feedbackQuery.data}
+              feedback={feedbackQuery.data ?? feedbackRequest?.previous}
               feedbackError={
-                feedbackError ??
+                feedbackRequest?.error ??
                 (feedbackQuery.error instanceof Error ? feedbackQuery.error.message : null)
               }
-              feedbackQueued={
-                selected.id === queuedFeedback?.sessionId &&
-                !isNewFeedback(feedbackQuery.data, queuedFeedback.previousId)
-              }
-              feedbackSlow={queuedFeedback?.slow ?? false}
+              feedbackQueued={isAwaitingFeedback(feedbackRequest) && !feedbackArrived}
+              feedbackSlow={feedbackRequest?.phase === 'slow'}
               onFeedbackRequest={() => void handleFeedbackRequest()}
-              queueingFeedback={queueingFeedback}
+              queueingFeedback={feedbackRequest?.phase === 'sending'}
               session={selected}
             />
           )}
@@ -446,9 +452,34 @@ function FeedbackCard({ feedback }: { feedback: FeedbackResponse }) {
 // then the API keeps returning the previous feedback.
 function isNewFeedback(
   feedback: FeedbackResponse | null | undefined,
-  previousId: string | null,
+  previous: FeedbackResponse | null,
 ): boolean {
-  return feedback !== null && feedback !== undefined && feedback.id !== previousId;
+  return feedback !== null && feedback !== undefined && feedback.id !== previous?.id;
+}
+
+function isAwaitingFeedback(request: FeedbackRequest | undefined): request is FeedbackRequest {
+  return request?.phase === 'waiting' || request?.phase === 'slow';
+}
+
+function nextDeadline(request: FeedbackRequest): number {
+  return request.requestedAt + (request.phase === 'slow' ? FEEDBACK_GIVE_UP_MS : FEEDBACK_SLOW_MS);
+}
+
+function advanceFeedbackRequest(request: FeedbackRequest, now: number): FeedbackRequest {
+  if (!isAwaitingFeedback(request) || now < nextDeadline(request)) {
+    return request;
+  }
+  if (now < request.requestedAt + FEEDBACK_GIVE_UP_MS) {
+    return { ...request, phase: 'slow' };
+  }
+  return {
+    ...request,
+    error:
+      request.previous === null
+        ? '아직 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 없으면 다시 요청해 주세요.'
+        : '아직 새 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 그대로면 다시 요청해 주세요.',
+    phase: 'stopped',
+  };
 }
 
 function formatEvidence(evidence: Record<string, unknown>): string {

@@ -10,12 +10,13 @@ const mocks = vi.hoisted(() => ({
   enqueueFeedback: vi.fn(),
   getFeedback: vi.fn(),
   replace: vi.fn(),
+  selectedId: 'session-1',
   uploadAudioFile: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mocks.replace }),
-  useSearchParams: () => new URLSearchParams('id=session-1'),
+  useSearchParams: () => new URLSearchParams({ id: mocks.selectedId }),
 }));
 
 vi.mock('../../lib/auth', () => ({
@@ -90,6 +91,7 @@ describe('SessionsClient', () => {
   });
 
   beforeEach(() => {
+    mocks.selectedId = 'session-1';
     mocks.apiFetch.mockReset().mockResolvedValue({ items: [analyzedSession], nextCursor: null });
     mocks.getFeedback.mockReset().mockResolvedValue(feedback);
     mocks.enqueueFeedback.mockReset().mockResolvedValue({ entryId: 'entry-1', status: 'queued' });
@@ -243,6 +245,95 @@ describe('SessionsClient', () => {
     const callsAfter = mocks.getFeedback.mock.calls.length;
     await advance(60_000);
     expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
+  });
+
+  it('keeps the previous feedback when the API returns none while waiting', async () => {
+    // Reindexing a cited document deletes the row before the worker replaces it.
+    await regenerateFeedbackWithFakeTimers();
+    mocks.getFeedback.mockResolvedValue(null);
+    await advance(2_100);
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+    expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
+
+    await advance(118_000);
+    await advance(18 * 60_000);
+    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await advance(0);
+    expect(mocks.enqueueFeedback).toHaveBeenLastCalledWith('session-1', true);
+  });
+
+  async function renderTwoSessions() {
+    const other = { ...analyzedSession, id: 'session-2', originalFilename: 'other.wav' };
+    mocks.apiFetch.mockResolvedValue({ items: [analyzedSession, other], nextCursor: null });
+    mocks.getFeedback.mockImplementation((id: string) =>
+      Promise.resolve(
+        id === 'session-1'
+          ? feedback
+          : { ...feedback, body: '다른 세션의 피드백', id: 'feedback-other', sessionId: id },
+      ),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = () => (
+      <QueryClientProvider client={queryClient}>
+        <SessionsClient />
+      </QueryClientProvider>
+    );
+    const view = render(ui());
+    await screen.findByText('호흡 압력을 먼저 안정화하세요.');
+    vi.useFakeTimers();
+    return async (id: string) => {
+      mocks.selectedId = id;
+      view.rerender(ui());
+      await advance(10);
+    };
+  }
+
+  it('waits for each session on its own', async () => {
+    const select = await renderTwoSessions();
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await advance(10);
+    await select('session-2');
+    expect(screen.getByText('다른 세션의 피드백')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await advance(10);
+
+    await select('session-1');
+    expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+    // The first session reaches its deadline while the other one is on screen.
+    await select('session-2');
+    await advance(120_000);
+    await advance(18 * 60_000);
+    await select('session-1');
+    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+    expect(mocks.enqueueFeedback.mock.calls).toEqual([
+      ['session-1', true],
+      ['session-2', true],
+    ]);
+  });
+
+  it('does not show a pending or failed request on another session', async () => {
+    const select = await renderTwoSessions();
+    let rejectRequest: (error: Error) => void = () => undefined;
+    mocks.enqueueFeedback.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRequest = reject;
+        }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await select('session-2');
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+
+    rejectRequest(new Error('요청을 넣지 못했습니다.'));
+    await advance(10);
+    expect(screen.queryByText('요청을 넣지 못했습니다.')).toBeNull();
+    await select('session-1');
+    expect(screen.getByText('요청을 넣지 못했습니다.')).toBeVisible();
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
   });
 
   it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
