@@ -562,6 +562,100 @@ describe('SessionsClient', () => {
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
   });
 
+  it.each([
+    ['accepted', 'accepted'],
+    ['rejected', 'accepted'],
+    ['accepted', 'rejected'],
+    ['rejected', 'rejected'],
+  ])('ignores a first request %s late, after a retry was %s', async (first, retry) => {
+    const accepted = { entryId: 'entry-1', status: 'queued' };
+    let settleFirst: () => void = () => undefined;
+    mocks.enqueueFeedback.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          settleFirst = () =>
+            first === 'accepted' ? resolve(accepted) : reject(new Error('앞 요청 실패'));
+        }),
+    );
+    const comeBack = await openSessionThenLeave();
+    await advance(20 * 60_000);
+    await comeBack();
+    if (retry === 'rejected') {
+      mocks.enqueueFeedback.mockRejectedValueOnce(new Error('다시 요청 실패'));
+    }
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await advance(10);
+    await advance(130_000);
+    const showsRetry = () => {
+      expect(screen.queryByText('앞 요청 실패')).toBeNull();
+      if (retry === 'accepted') {
+        expect(screen.getByText(/아직 처리 중입니다/)).toBeVisible();
+        expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+      } else {
+        expect(screen.getByText('다시 요청 실패')).toBeVisible();
+        expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+      }
+    };
+    showsRetry();
+    settleFirst();
+    await advance(10);
+    showsRetry();
+    expect(mocks.enqueueFeedback).toHaveBeenCalledTimes(2);
+
+    if (retry === 'accepted') {
+      mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+      await advance(15_100);
+      expect(screen.getByText('새 본문')).toBeVisible();
+    }
+  });
+
+  it.each(['accepted', 'rejected'])(
+    'finishes when new feedback arrives before the request is %s',
+    async (outcome) => {
+      let settle: () => void = () => undefined;
+      mocks.enqueueFeedback.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'accepted'
+                ? resolve({ entryId: 'entry-1', status: 'queued' })
+                : reject(new Error('늦은 실패'));
+          }),
+      );
+      const comeBack = await openSessionThenLeave();
+      mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+      await advance(30_000);
+      await comeBack();
+      const showsResult = () => {
+        expect(screen.getByText('새 본문')).toBeVisible();
+        expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+        expect(screen.queryByText('늦은 실패')).toBeNull();
+      };
+      showsResult();
+      settle();
+      await advance(10);
+      showsResult();
+    },
+  );
+
+  it('waits again when a request is accepted after the checks stopped', async () => {
+    let accept: () => void = () => undefined;
+    mocks.enqueueFeedback.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve({ entryId: 'entry-1', status: 'queued' });
+        }),
+    );
+    const comeBack = await openSessionThenLeave();
+    await advance(20 * 60_000);
+    await comeBack();
+    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    accept();
+    await advance(10);
+    expect(screen.queryByText(/자동 확인을 멈췄습니다/)).toBeNull();
+    expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
+  });
+
   it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
     const uploaded: SessionResponse = {
       ...analyzedSession,

@@ -101,9 +101,7 @@ export function SessionsClient() {
   });
 
   const feedbackArrived =
-    feedbackRequest !== undefined &&
-    feedbackRequest.phase !== 'sending' &&
-    isNewFeedback(feedbackQuery.data, feedbackRequest.previous);
+    feedbackRequest !== undefined && isNewFeedback(feedbackQuery.data, feedbackRequest.previous);
 
   useEffect(() => {
     if (feedbackArrived && selected !== null) {
@@ -197,14 +195,22 @@ export function SessionsClient() {
 
     const sessionId = selected.id;
     const previous = feedbackQuery.data ?? feedbackRequest?.previous ?? null;
-    const update = (phase: FeedbackRequest['phase'], error: string | null = null) => {
-      const requestedAt = Date.now();
-      setFeedbackRequests((current) => ({
-        ...current,
-        [sessionId]: { error, phase, previous, requestedAt },
-      }));
+    const id = Symbol();
+    const requestedAt = Date.now();
+    setFeedbackRequests((current) => ({
+      ...current,
+      [sessionId]: { error: null, id, phase: 'sending', previous, requestedAt },
+    }));
+    // The user can ask again after twenty minutes without a reply, so ignore a
+    // reply once a newer request has replaced this one.
+    const settle = (phase: 'waiting' | 'failed', error: string | null = null) => {
+      const settledAt = Date.now();
+      setFeedbackRequests((current) =>
+        current[sessionId]?.id === id
+          ? { ...current, [sessionId]: { error, id, phase, previous, requestedAt: settledAt } }
+          : current,
+      );
     };
-    update('sending');
     // Replace a check that is already running: polling would wait for it forever
     // if it hangs. Do this now, not after the reply, which may arrive after the
     // user logged out and in again.
@@ -217,11 +223,11 @@ export function SessionsClient() {
       // unchanged flags hash, so re-requesting an existing result is a no-op.
       await enqueueFeedback(sessionId, previous !== null);
     } catch (error) {
-      update('failed', error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
+      settle('failed', error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
       return;
     }
     // Polling starts from this state.
-    update('waiting');
+    settle('waiting');
   }
 
   if (status === 'loading') {

@@ -7,6 +7,8 @@ import type { FeedbackResponse } from './types';
 
 export interface FeedbackRequest {
   error: string | null;
+  // One per click, so a late reply to an earlier click can be told apart.
+  id: symbol;
   phase: 'sending' | 'waiting' | 'slow' | 'stopped' | 'failed';
   // What the page showed when the user asked. It stays on screen until a
   // feedback with another id arrives.

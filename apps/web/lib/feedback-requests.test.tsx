@@ -16,7 +16,13 @@ function Probe() {
   addRequest = () =>
     updateRequests((current) => ({
       ...current,
-      'session-1': { error: null, phase: 'waiting', previous: null, requestedAt: 0 },
+      'session-1': {
+        error: null,
+        id: Symbol(),
+        phase: 'waiting',
+        previous: null,
+        requestedAt: 0,
+      },
     }));
   return <span data-testid="sessions">{Object.keys(requests).join(',')}</span>;
 }
