@@ -520,6 +520,48 @@ describe('SessionsClient', () => {
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
   });
 
+  it.each([
+    ['the previous feedback is loaded', feedback],
+    ['nothing is loaded yet', undefined],
+  ])('checks for the result even if an earlier check hangs while %s', async (_name, loaded) => {
+    const hanging = () => new Promise<never>(() => undefined);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (loaded === undefined) {
+      mocks.getFeedback.mockImplementation(hanging);
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
+      </QueryClientProvider>,
+    );
+    const button = await screen.findByRole('button', { name: '피드백 생성' });
+    if (loaded !== undefined) {
+      await screen.findByText(loaded.body);
+      mocks.getFeedback.mockImplementation(hanging);
+      void queryClient.invalidateQueries({ queryKey: ['feedback', 'session-1'] });
+    }
+    vi.useFakeTimers();
+    mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+    fireEvent.click(button);
+    await advance(2_100);
+    expect(screen.getByText('새 본문')).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+  });
+
+  it('allows a new request when the first one never gets a reply', async () => {
+    mocks.enqueueFeedback.mockImplementationOnce(() => new Promise(() => undefined));
+    const comeBack = await openSessionThenLeave();
+    await advance(19 * 60_000);
+    await comeBack();
+    expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+
+    await advance(60_000);
+    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+  });
+
   it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
     const uploaded: SessionResponse = {
       ...analyzedSession,

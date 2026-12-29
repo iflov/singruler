@@ -115,7 +115,7 @@ export function SessionsClient() {
 
   // Runs for every waiting session, not only the one on screen.
   useEffect(() => {
-    const deadlines = Object.values(feedbackRequests).filter(isAwaitingFeedback).map(nextDeadline);
+    const deadlines = Object.values(feedbackRequests).filter(hasDeadline).map(nextDeadline);
     if (deadlines.length === 0) {
       return;
     }
@@ -205,6 +205,13 @@ export function SessionsClient() {
       }));
     };
     update('sending');
+    // Replace a check that is already running: polling would wait for it forever
+    // if it hangs. Do this now, not after the reply, which may arrive after the
+    // user logged out and in again.
+    const queryKey = ['feedback', sessionId];
+    void queryClient
+      .cancelQueries({ queryKey })
+      .then(() => queryClient.invalidateQueries({ queryKey }));
     try {
       // Without force the RAG worker returns the cached grounded feedback for an
       // unchanged flags hash, so re-requesting an existing result is a no-op.
@@ -213,8 +220,7 @@ export function SessionsClient() {
       update('failed', error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
       return;
     }
-    // Polling starts from this state. Do not touch the query cache here: the reply
-    // may arrive after the user logged out and in again.
+    // Polling starts from this state.
     update('waiting');
   }
 
@@ -451,12 +457,19 @@ function isAwaitingFeedback(request: FeedbackRequest | undefined): request is Fe
   return request?.phase === 'waiting' || request?.phase === 'slow';
 }
 
+// A request without a reply also expires. Otherwise the button would stay disabled.
+function hasDeadline(request: FeedbackRequest): boolean {
+  return request.phase === 'sending' || isAwaitingFeedback(request);
+}
+
 function nextDeadline(request: FeedbackRequest): number {
-  return request.requestedAt + (request.phase === 'slow' ? FEEDBACK_GIVE_UP_MS : FEEDBACK_SLOW_MS);
+  return (
+    request.requestedAt + (request.phase === 'waiting' ? FEEDBACK_SLOW_MS : FEEDBACK_GIVE_UP_MS)
+  );
 }
 
 function advanceFeedbackRequest(request: FeedbackRequest, now: number): FeedbackRequest {
-  if (!isAwaitingFeedback(request) || now < nextDeadline(request)) {
+  if (!hasDeadline(request) || now < nextDeadline(request)) {
     return request;
   }
   if (now < request.requestedAt + FEEDBACK_GIVE_UP_MS) {
