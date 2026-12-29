@@ -2,6 +2,7 @@
 
 - **상태**: Accepted
 - **결정일**: 2026-06-25
+- **현재 실행 환경**: 2026-12-29부터 공개 환경 없이 로컬 Docker Compose로 실행한다. 이 문서의 공개 서비스 전제는 결정 당시의 것이며 API의 인증과 사용자별 소유권 검증은 로컬에서도 유지한다. [ADR-001 개정](ADR-001-deployment-orchestration.md) 참고
 - **관련 결정**: ADR-005(DB/Redis), ADR-006(오브젝트 스토리지·사용자 격리)
 
 ## 컨텍스트
@@ -15,10 +16,12 @@ vocal-log는 실 URL로 배포되는 **멀티유저 공개 서비스**다. 사�
 **주축 = 직접 구현 + OAuth 2.1 소셜 로그인. 매니지드(Firebase)는 비교 평가만.**
 
 ### 1) 로그인 방식
+
 - **자체 이메일/비밀번호**: 비밀번호는 **argon2id**로 해싱(OWASP 권장). 솔트·파라미터 명시.
 - **OAuth 2.1 소셜 로그인(Google)**: Authorization Code + **PKCE**. 콜백에서 사용자 생성/연결 후 **자체 토큰 발급** → 소셜·로컬 사용자가 동일한 세션 체계를 공유.
 
 ### 2) 토큰 (하이브리드 저장)
+
 - **Access token**: 무상태 **JWT**, 짧은 수명(~15분). 서명은 HS256 기본(향후 멀티서비스면 RS256). API가 무상태로 검증.
 - **Refresh token**: **불투명(opaque) 랜덤 토큰**, **Redis에 저장**. 회전(rotation) + 재사용 탐지 + TTL 자동 만료.
   - 회전: refresh 시 새 토큰 발급, 이전 토큰 무효화.
@@ -27,7 +30,9 @@ vocal-log는 실 URL로 배포되는 **멀티유저 공개 서비스**다. 사�
 - **전달**: refresh token은 `httpOnly` `Secure` `SameSite` 쿠키, access token은 메모리/Authorization 헤더.
 
 ### 3) 감사·이력 (Postgres)
+
 영속·감사성 데이터만 관계형으로:
+
 - `users(id, email, password_hash NULLABLE, created_at, ...)` — 소셜 전용 사용자는 password_hash null
 - `oauth_identities(user_id, provider, provider_user_id, ...)`
 - `token_families(id, user_id, created_at, revoked_at, revoke_reason)` — 재사용 탐지 추적
@@ -36,6 +41,7 @@ vocal-log는 실 URL로 배포되는 **멀티유저 공개 서비스**다. 사�
 ## OAuth 2.1 준수 포인트 (면접 대비)
 
 2.1은 2.0의 안전하지 않은 부분을 제거하고 모범사례를 의무화한 통합본. 이 설계가 충족하는 항목:
+
 - **모든 Authorization Code 플로우에 PKCE 의무** (public/confidential 무관)
 - **Implicit grant, ROPC(Resource Owner Password Credentials) grant 폐기** — 사용 안 함
 - **리다이렉트 URI 정확 일치(exact match)**

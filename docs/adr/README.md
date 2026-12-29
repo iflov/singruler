@@ -23,6 +23,8 @@ vocal-log의 모든 핵심 기술 결정을 기록한다. 각 ADR은 **컨텍스
 | [010](./ADR-010-cicd-iac.md)                 | CI/CD · IaC         | Terraform + GitHub Actions + 단계적 CD(kubectl→ArgoCD)                    | Accepted                  |
 | [011](./ADR-011-frontend.md)                 | 프론트엔드          | Next.js 정적 export → GCS 호스팅                                          | Accepted                  |
 
+006, 010, 011의 GCS, Terraform, CD, GCS 호스팅은 배포할 때의 설계다. 지금 로컬에서 무엇으로 대신하는지는 [ADR-001 개정](./ADR-001-deployment-orchestration.md)의 표에 있다.
+
 ## 교체 트리거가 걸린 결정 (측정 후 재결정)
 
 - **ADR-004**: pYIN → CREPE (재현성·합성 신호 정확도 무너지면)

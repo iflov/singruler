@@ -8,7 +8,7 @@
 
 지금 서비스를 실행하는 기준은 이 절이다. 아래 본문은 2026-06-25에 GKE를 고른 기록이며, 다시 배포할 때의 출발점으로 남긴다.
 
-- **결정**: 당분간 공개 환경을 운영하지 않고, 저장소 루트의 `docker-compose.yml`로 전체 서비스를 로컬에서 실행한다. 결정 3의 kind도 쓰지 않는다.
+- **결정**: 당분간 공개 환경을 운영하지 않고, 저장소 루트의 `docker-compose.yml`로 API, 두 워커, 저장소, 관측성을 로컬에서 실행한다. 웹은 `yarn dev`로, 로컬 모델을 쓸 때의 Ollama는 맥에서 따로 띄운다. 결정 3의 kind도 쓰지 않는다.
 - **이유**: 2026-07-13에 공개 GKE 환경에서 수직 흐름을 검증했다([검증 기록](../verification/portfolio-readiness-2026-07-13.md)). 그 뒤 클러스터가 없어졌고 2026-12-29에 GCP 결제 연결을 끊었다. 다시 만들면 월 약 $91로 계산되어(2026-12 서울 단가) 아래 제약인 월 약 $70을 넘는다. RAG 모델도 로컬 Ollama로 옮겨(ADR-008) GKE의 워커에서는 닿지 않는다.
 - **대안**: GKE 재생성은 위 비용 때문에, 로컬 kind는 배포할 클러스터가 없는데 클러스터 관리만 늘어나기 때문에 고르지 않았다.
 
@@ -18,7 +18,7 @@
 | ---------------------------- | --------------------------- | ------------------------------------------- |
 | API·워커                     | Deployment, Spot worker 풀  | Compose 컨테이너                            |
 | Postgres·Redis 2개 (ADR-005) | StatefulSet+PVC, Deployment | Compose 컨테이너, Postgres는 이름 있는 볼륨 |
-| 오디오 저장 (ADR-006)        | GCS                         | fake-gcs-server, 저장 위치 `infra/fake-gcs` |
+| 오디오 저장 (ADR-006)        | GCS                         | fake-gcs-server, 컨테이너 안에 저장         |
 | 관측성 (ADR-009)             | 클러스터에 배포             | Compose의 Prometheus·Grafana·Loki           |
 | CI/CD·IaC (ADR-010)          | Terraform, kubectl → ArgoCD | GitHub Actions 검증만, 배포 단계 없음       |
 | 웹 (ADR-011)                 | 정적 export → GCS           | `apps/web`에서 `yarn dev`                   |
@@ -27,6 +27,7 @@
 
 - 오토스케일, Spot 회수, Workload Identity, 로드밸런서는 로컬에서 확인할 수 없다.
 - fake-gcs-server는 Signed URL의 서명을 검사하지 않는다. 서명 오류는 로컬 시험으로 잡히지 않는다.
+- 로컬에 올린 녹음은 fake-gcs-server 컨테이너 안에만 있다. `docker compose down`처럼 컨테이너를 지우는 명령을 쓰면 녹음도 사라진다. `infra/fake-gcs`는 시작할 때 읽는 초기 데이터 폴더다.
 - 오디오 자동 삭제(Lifecycle)와 pg_dump 백업 CronJob은 로컬에서 돌지 않는다. 로컬 데이터의 정리와 백업은 직접 한다.
 
 `infra/terraform`, `infra/k8s`, `infra/argocd`와 배포 스크립트는 지우지 않지만 지금 실행 경로는 아니다. 다시 배포하려면 ADR-008에 적은 worker-rag 설정을 먼저 정한다.

@@ -22,7 +22,7 @@
 
 ## 2. 아키텍처 (요약)
 
-`Next 정적 SPA` → `NestJS API` → `Redis Streams` → `Python 워커` → `Postgres+pgvector` → `RAG 워커(로컬 Ollama: bge-m3 임베딩 + Gemma 4 생성)`. 오디오는 Signed URL로 올리며 로컬에서는 fake-gcs-server가 GCS를 대신한다. 관측성 Prometheus/Grafana/Loki. 모두 로컬 Docker Compose로 실행하고 웹만 `yarn dev`로 띄운다. 상세는 ARCHITECTURE.md.
+`Next 정적 SPA` → `NestJS API` → `Redis Streams` → `Python 워커` → `Postgres+pgvector` → `RAG 워커(로컬 Ollama: bge-m3 임베딩 + Gemma 4 생성)`. 오디오는 Signed URL로 올리며 로컬에서는 fake-gcs-server가 GCS를 대신한다. 관측성 Prometheus/Grafana/Loki. 로컬에서는 웹을 뺀 서비스를 Docker Compose로 실행하고 웹은 `yarn dev`로 띄운다. Compose의 RAG 기본값은 모델을 부르지 않는 fake provider이며, 로컬 모델을 쓰려면 맥에서 Ollama를 따로 띄우고 [설정](../worker-rag/README.md#로컬-모델-실행)을 바꾼다. 상세는 ARCHITECTURE.md.
 
 ## 3. 오디오 지표 (세션 단위 집계, 시계열)
 
