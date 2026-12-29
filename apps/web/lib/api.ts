@@ -27,6 +27,9 @@ export class ApiError extends Error {
 }
 
 let accessToken: string | null = null;
+// Goes up on every login and logout, but not when a token is refreshed. Work that
+// started under another number belongs to an earlier login and must not touch this one.
+let loginNumber = 0;
 let refreshPromise: Promise<AuthPayload> | null = null;
 let authInvalidationHandler: (() => void) | null = null;
 
@@ -34,12 +37,20 @@ export function getAccessToken(): string | null {
   return accessToken;
 }
 
+export function getLoginNumber(): number {
+  return loginNumber;
+}
+
+/** Starts another login. A refresh of the current login does not go through here. */
 export function setAccessToken(token: string | null): void {
   accessToken = token;
+  loginNumber += 1;
+  // The new login must not wait for, or share, a refresh of the earlier one.
+  refreshPromise = null;
 }
 
 export function clearAccessToken(): void {
-  accessToken = null;
+  setAccessToken(null);
 }
 
 export function setAuthInvalidationHandler(handler: (() => void) | null): void {
@@ -62,14 +73,24 @@ export async function apiFetch<T>(
   options: { retryOnUnauthorized?: boolean } = {},
 ): Promise<T> {
   const retryOnUnauthorized = options.retryOnUnauthorized ?? true;
+  const startedIn = loginNumber;
   let response = await rawFetch(path, init);
 
-  if (response.status === 401 && retryOnUnauthorized && path !== '/v1/auth/refresh') {
+  if (
+    response.status === 401 &&
+    retryOnUnauthorized &&
+    path !== '/v1/auth/refresh' &&
+    loginNumber === startedIn
+  ) {
     try {
       await refreshAccessToken();
-      response = await rawFetch(path, init);
+      if (loginNumber === startedIn) {
+        response = await rawFetch(path, init);
+      }
     } catch {
-      invalidateAuth();
+      if (loginNumber === startedIn) {
+        invalidateAuth();
+      }
     }
   }
 
@@ -77,17 +98,27 @@ export async function apiFetch<T>(
 }
 
 export async function refreshAccessToken(): Promise<AuthPayload> {
-  refreshPromise ??= performRefreshAccessToken().finally(() => {
-    refreshPromise = null;
-  });
+  if (refreshPromise === null) {
+    const current = performRefreshAccessToken().finally(() => {
+      // A later login may have started its own refresh in the meantime.
+      if (refreshPromise === current) {
+        refreshPromise = null;
+      }
+    });
+    refreshPromise = current;
+  }
 
   return refreshPromise;
 }
 
 async function performRefreshAccessToken(): Promise<AuthPayload> {
+  const startedIn = loginNumber;
   const response = await rawFetch('/v1/auth/refresh', { method: 'POST' }, false);
   const payload = await unwrap<AuthPayload>(response);
-  setAccessToken(payload.accessToken);
+  if (loginNumber !== startedIn) {
+    throw new Error('The login changed while the token was being refreshed');
+  }
+  accessToken = payload.accessToken;
   return payload;
 }
 

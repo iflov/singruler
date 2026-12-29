@@ -16,6 +16,7 @@ import {
   type AuthPayload,
   type AuthUser,
   clearAccessToken,
+  getLoginNumber,
   refreshAccessToken,
   setAccessToken,
   setAuthInvalidationHandler,
@@ -57,11 +58,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   const bootstrap = useCallback(async () => {
+    const startedIn = getLoginNumber();
     setStatus('loading');
     try {
       applyAuthPayload(await refreshAccessToken());
     } catch {
-      invalidateAuthState();
+      // The user may have logged in while the refresh was running.
+      if (getLoginNumber() === startedIn) {
+        invalidateAuthState();
+      }
     }
   }, [applyAuthPayload, invalidateAuthState]);
 
@@ -98,10 +103,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    const startedIn = getLoginNumber();
     try {
       await apiFetch<{ loggedOut: true }>('/v1/auth/logout', { method: 'POST' });
     } finally {
-      invalidateAuthState();
+      // Do not end a login that was made while this request was running.
+      if (getLoginNumber() === startedIn) {
+        invalidateAuthState();
+      }
     }
   }, [invalidateAuthState]);
 

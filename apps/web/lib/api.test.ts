@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   apiFetch,
@@ -129,6 +129,113 @@ describe('apiFetch envelope handling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(onInvalidated).toHaveBeenCalledTimes(1);
     expect(getAccessToken()).toBeNull();
+  });
+
+  describe('after another login', () => {
+    const unauthorized = () => jsonResponse({ code: 401, data: null, message: 'expired' }, 401);
+    const refreshed = (accessToken: string) =>
+      jsonResponse({ code: 200, data: { accessToken, user: { id: 'u1' } }, message: 'ok' });
+    let calls: string[];
+    let replies: Array<(response: Response) => void>;
+
+    // Every request waits until the test answers it, in the order it was sent.
+    beforeEach(() => {
+      process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+      calls = [];
+      replies = [];
+      vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+        const token = (init.headers as Headers).get('Authorization');
+        calls.push(`${new URL(url).pathname} ${String(token)}`);
+        return new Promise<Response>((resolve) => replies.push(resolve));
+      });
+      setAccessToken('first');
+    });
+
+    function loginAgain() {
+      clearAccessToken();
+      setAccessToken('second');
+    }
+
+    it('does not refresh or resend a request from the earlier login', async () => {
+      const onInvalidated = vi.fn();
+      setAuthInvalidationHandler(onInvalidated);
+      const request = apiFetch('/v1/sessions', { method: 'POST' });
+      loginAgain();
+      replies[0]?.(unauthorized());
+
+      await expect(request).rejects.toThrow('expired');
+      expect(calls).toEqual(['/v1/sessions Bearer first']);
+      expect(getAccessToken()).toBe('second');
+      expect(onInvalidated).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['succeeds', () => refreshed('first-rotated')],
+      ['fails', unauthorized],
+    ])('keeps the new login when an earlier refresh %s', async (_name, reply) => {
+      const onInvalidated = vi.fn();
+      setAuthInvalidationHandler(onInvalidated);
+      const request = apiFetch('/v1/sessions', { method: 'POST' });
+      replies[0]?.(unauthorized());
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      loginAgain();
+      replies[1]?.(reply());
+
+      await expect(request).rejects.toThrow('expired');
+      expect(calls).toEqual(['/v1/sessions Bearer first', '/v1/auth/refresh null']);
+      expect(getAccessToken()).toBe('second');
+      expect(onInvalidated).not.toHaveBeenCalled();
+    });
+
+    it('does not share an earlier refresh with the new login', async () => {
+      const earlier = refreshAccessToken();
+      loginAgain();
+      const current = refreshAccessToken();
+      expect(calls).toHaveLength(2);
+
+      replies[1]?.(refreshed('second-rotated'));
+      await expect(current).resolves.toMatchObject({ accessToken: 'second-rotated' });
+      replies[0]?.(refreshed('first-rotated'));
+      await expect(earlier).rejects.toThrow();
+      expect(getAccessToken()).toBe('second-rotated');
+    });
+
+    it('keeps sharing the current refresh after an earlier one ends', async () => {
+      const earlier = refreshAccessToken();
+      loginAgain();
+      const current = refreshAccessToken();
+      replies[0]?.(refreshed('first-rotated'));
+      await expect(earlier).rejects.toThrow();
+
+      const shared = refreshAccessToken();
+      expect(calls).toHaveLength(2);
+      replies[1]?.(refreshed('second-rotated'));
+      await expect(Promise.all([current, shared])).resolves.toHaveLength(2);
+    });
+  });
+
+  it('resends every request that got a 401 while one refresh was running', async () => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+    setAccessToken('old');
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      if (url.endsWith('/v1/auth/refresh')) {
+        return Promise.resolve(
+          jsonResponse({ code: 200, data: { accessToken: 'new', user: {} }, message: 'ok' }),
+        );
+      }
+      const valid = (init.headers as Headers).get('Authorization') === 'Bearer new';
+      return Promise.resolve(
+        valid
+          ? jsonResponse({ code: 200, data: 'done', message: 'ok' })
+          : jsonResponse({ code: 401, data: null, message: 'expired' }, 401),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      Promise.all([apiFetch('/v1/sessions'), apiFetch('/v1/sessions/1/feedback')]),
+    ).resolves.toEqual(['done', 'done']);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it('fails explicitly when NEXT_PUBLIC_API_BASE_URL is missing', async () => {

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiFetch, clearAccessToken, getAccessToken } from './api';
 import { AuthProvider, useAuth } from './auth';
@@ -189,5 +189,93 @@ describe('AuthProvider bootstrap', () => {
       'https://api.example.com/v1/auth/register',
       'https://api.example.com/v1/auth/login',
     ]);
+  });
+});
+
+describe('AuthProvider overlapping logins', () => {
+  const account = (name: string) => ({
+    code: 200,
+    data: {
+      accessToken: `${name}-access`,
+      user: { createdAt: '2026-01-01T00:00:00.000Z', email: `${name}@example.com`, id: name },
+    },
+    message: 'ok',
+  });
+  const unauthorized = { code: 401, data: null, message: 'expired' };
+  let auth: ReturnType<typeof useAuth>;
+  let replies: Record<string, (body: { code: number }) => void>;
+
+  function Capture() {
+    auth = useAuth();
+    return <span data-testid="email">{auth.user?.email ?? auth.status}</span>;
+  }
+
+  async function reply(path: string, body: { code: number }) {
+    await waitFor(() => expect(replies[path]).toBeDefined());
+    await act(async () => {
+      replies[path]?.(body);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  async function loginAs(name: string) {
+    const done = auth.login(`${name}@example.com`, 'password-1234');
+    await reply('/v1/auth/login', account(name));
+    await act(() => done);
+  }
+
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+    replies = {};
+    vi.stubGlobal('fetch', (url: string) => {
+      return new Promise<Response>((resolve) => {
+        replies[new URL(url).pathname] = (body) => resolve(jsonResponse(body, body.code));
+      });
+    });
+    renderWithQueryClient(
+      <AuthProvider>
+        <Capture />
+      </AuthProvider>,
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearAccessToken();
+    delete process.env.NEXT_PUBLIC_API_BASE_URL;
+  });
+
+  it.each([
+    ['restores an earlier account', account('first')],
+    ['fails', unauthorized],
+  ])('keeps a login made before the silent refresh %s', async (_name, late) => {
+    await loginAs('second');
+    expect(screen.getByTestId('email')).toHaveTextContent('second@example.com');
+
+    await reply('/v1/auth/refresh', late);
+    expect(screen.getByTestId('email')).toHaveTextContent('second@example.com');
+    expect(getAccessToken()).toBe('second-access');
+  });
+
+  it('keeps a login made before an earlier logout finished', async () => {
+    await reply('/v1/auth/refresh', account('first'));
+    expect(screen.getByTestId('email')).toHaveTextContent('first@example.com');
+    const logout = auth.logout();
+    await loginAs('second');
+    await reply('/v1/auth/logout', { code: 200, data: { loggedOut: true }, message: 'ok' } as {
+      code: number;
+    });
+    await act(() => logout);
+    expect(screen.getByTestId('email')).toHaveTextContent('second@example.com');
+    expect(getAccessToken()).toBe('second-access');
+  });
+
+  it('logs out even if the logout request fails', async () => {
+    await reply('/v1/auth/refresh', account('first'));
+    const logout = auth.logout().catch(() => undefined);
+    await reply('/v1/auth/logout', { code: 500, data: null, message: 'down' } as { code: number });
+    await act(() => logout);
+    expect(screen.getByTestId('email')).toHaveTextContent('unauthenticated');
+    expect(getAccessToken()).toBeNull();
   });
 });
