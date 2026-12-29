@@ -47,6 +47,14 @@ button:disabled {
   gap: 12px;
 }
 
+.navButton {
+  background: none;
+  border: 0;
+  color: #1d4ed8;
+  cursor: pointer;
+  padding: 0;
+}
+
 .card,
 .chartShell,
 .placeholder {
@@ -91,8 +99,24 @@ button:disabled {
   gap: 10px;
 }
 
-.uploadForm .input {
+.uploadField {
+  display: grid;
   flex: 1 1 280px;
+  gap: 4px;
+  min-width: 0;
+}
+
+.trendsFilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.trendsFilters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
 }
 
 .sectionHeader {
@@ -170,6 +194,11 @@ button:disabled {
 .sessionList small {
   color: #64748b;
   grid-column: 1 / -1;
+}
+
+.sessionList strong,
+.sessionText {
+  overflow-wrap: anywhere;
 }
 
 .statusBadge {

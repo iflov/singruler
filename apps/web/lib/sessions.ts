@@ -7,6 +7,7 @@ import type {
 } from './types';
 
 const ACTIVE_SESSION_STATUSES = new Set(['pending', 'uploaded', 'processing']);
+const PENDING_UPLOAD_WINDOW_MS = 60 * 60 * 1_000;
 export const MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 /**
@@ -28,8 +29,21 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   webm: 'audio/webm',
 };
 
-export function shouldPollSessions(sessions: SessionResponse[] | undefined): boolean {
-  return sessions?.some((session) => ACTIVE_SESSION_STATUSES.has(session.status)) ?? false;
+export function shouldPollSessions(
+  sessions: SessionResponse[] | undefined,
+  now = Date.now(),
+): boolean {
+  return (
+    sessions?.some(
+      (session) => ACTIVE_SESSION_STATUSES.has(session.status) && !isExpiredUpload(session, now),
+    ) ?? false
+  );
+}
+
+export function isExpiredUpload(session: SessionResponse, now: number): boolean {
+  return (
+    session.status === 'pending' && now - Date.parse(session.createdAt) >= PENDING_UPLOAD_WINDOW_MS
+  );
 }
 
 export function resolveAudioContentType(file: File): string | null {
@@ -45,17 +59,34 @@ export function resolveAudioContentType(file: File): string | null {
   return EXTENSION_CONTENT_TYPES[extension] ?? null;
 }
 
-export async function uploadAudioFile(file: File): Promise<SessionResponse> {
+export async function uploadAudioFile(
+  file: File,
+  metadata: { memo?: string; songTitle?: string } = {},
+): Promise<SessionResponse> {
   const contentType = resolveAudioContentType(file);
   if (contentType === null) {
     throw new Error('오디오 파일만 업로드할 수 있습니다.');
   }
-  if (file.size <= 0 || file.size > MAX_AUDIO_UPLOAD_BYTES) {
+  if (file.size === 0) {
+    throw new Error('비어 있는 파일입니다. 재생 가능한 녹음 파일을 올려 주세요.');
+  }
+  if (file.size > MAX_AUDIO_UPLOAD_BYTES) {
     throw new Error('음원 파일은 50 MiB 이하여야 합니다.');
+  }
+  if (Array.from(metadata.songTitle?.trim() ?? '').length > 100) {
+    throw new Error('곡 이름은 100자까지 입력할 수 있습니다.');
+  }
+  if (Array.from(metadata.memo?.trim() ?? '').length > 200) {
+    throw new Error('한 줄 메모는 200자까지 입력할 수 있습니다.');
   }
 
   const upload = await apiFetch<UploadUrlResponse>('/v1/sessions/upload-url', {
-    body: JSON.stringify({ contentType, filename: file.name }),
+    body: JSON.stringify({
+      contentType,
+      filename: file.name,
+      memo: metadata.memo,
+      songTitle: metadata.songTitle,
+    }),
     headers: { 'content-type': 'application/json' },
     method: 'POST',
   });

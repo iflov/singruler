@@ -14,10 +14,13 @@ function session(status: string): SessionResponse {
   return {
     contentType: 'audio/wav',
     createdAt: '2026-01-01T00:00:00.000Z',
+    failureReason: null,
     id: 'session-1',
+    memo: null,
     metric: null,
     objectKey: 'users/u1/sessions/session-1/recording.wav',
     originalFilename: 'voice.wav',
+    songTitle: null,
     status,
     updatedAt: '2026-01-01T00:00:00.000Z',
     weaknessFlags: [],
@@ -27,6 +30,7 @@ function session(status: string): SessionResponse {
 describe('session flow helpers', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
     delete process.env.NEXT_PUBLIC_API_BASE_URL;
   });
 
@@ -35,6 +39,15 @@ describe('session flow helpers', () => {
     expect(shouldPollSessions([session('processing')])).toBe(true);
     expect(shouldPollSessions([session('analyzed')])).toBe(false);
     expect(shouldPollSessions([session('failed')])).toBe(false);
+  });
+
+  it('stops polling once only hour-old pending uploads remain', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:59:59.999Z'));
+    expect(shouldPollSessions([session('pending')])).toBe(true);
+    vi.setSystemTime(new Date('2026-01-01T01:00:00.000Z'));
+    expect(shouldPollSessions([session('pending')])).toBe(false);
+    expect(shouldPollSessions([session('pending'), session('uploaded')])).toBe(true);
   });
 
   it('creates a signed URL, uploads the file, and confirms the session', async () => {
@@ -158,7 +171,7 @@ describe('session flow helpers', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(uploadAudioFile(new File([], 'empty.wav', { type: 'audio/wav' }))).rejects.toThrow(
-      '50 MiB',
+      '비어 있는 파일',
     );
     const oversized = new File([new Uint8Array(50 * 1024 * 1024 + 1)], 'large.wav', {
       type: 'audio/wav',
