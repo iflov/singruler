@@ -42,7 +42,7 @@ flowchart TB
 1. 웹이 `POST /v1/sessions/upload-url`로 사용자 소유 세션과 Signed URL을 받는다.
 2. 브라우저가 API를 거치지 않고 최대 50 MiB 오디오를 GCS에 단일 사용 PUT한 뒤 `POST /v1/sessions`로 완료를 확인한다. API는 GCS metadata의 크기와 content type을 다시 검증한다.
 3. API가 세션의 `uploaded` 전이와 `analysis.requested` outbox 이벤트를 한 Postgres 트랜잭션에 저장한다. publisher는 이벤트를 `analysis:jobs`에 XADD하고 실패 시 backoff 재시도한다.
-4. `worker-audio`가 consumer group으로 읽어 최대 10분 오디오의 pYIN 지표와 `weakness_flags`, outbox 처리 영수증을 같은 트랜잭션 경계에서 저장하고 ACK한다. transient 실패는 reclaim하고 재시도 소진 후에만 세션을 `failed`로 전이해 DLQ로 보낸다.
+4. `worker-audio`가 consumer group으로 읽어 최대 10분 오디오의 pYIN 지표와 `weakness_flags`, outbox 처리 영수증을 같은 트랜잭션 경계에서 저장하고 ACK한다. transient 실패는 reclaim하고 재시도 소진 후에만 세션을 `failed`로 전이해 DLQ로 보낸다. 읽을 수 없거나 길이 제한을 넘은 오디오는 재시도와 DLQ 없이 첫 시도에서 `failed`로 끝낸다.
 5. 웹의 피드백 요청은 `feedback:jobs`로 분리된다.
 6. `worker-rag`는 약점 플래그를 query로 만들고 vector + trigram 후보를 RRF로 합친다.
 7. 최고 cosine이 기준(bge-m3 `0.53`, 모델별 기본값은 `worker_rag/config.py`) 미만이면 생성 호출 없이 `no_evidence`를 저장한다.

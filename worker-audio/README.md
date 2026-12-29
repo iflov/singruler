@@ -44,8 +44,13 @@ export ANALYSIS_GROUP=audio-workers
 PYTHONPATH=worker-audio WORKER_ONCE=true python -m worker_audio
 ```
 
-- 성공 시에만 `XACK`합니다.
-- 실패 시 `sessions.status='failed'`를 기록하고, 실패 메시지는 pending에 남겨 후속 재시도/DLQ 슬라이스에서 처리합니다.
+- 분석 결과를 저장하면 메시지를 `XACK`하고 삭제합니다.
+- 읽을 수 없거나 길이 제한을 넘은 오디오는 첫 시도에서 `sessions.status='failed'`와
+  `failure_reason`(`audio_unreadable`, `audio_too_long`)을 기록하고, 메시지를 `XACK`한 뒤
+  삭제합니다. DLQ는 쓰지 않습니다.
+- 저장소, DB, 디코더 실행 오류는 메시지를 pending에 남겨 다시 시도합니다.
+  `ANALYSIS_MAX_RETRIES`(기본 3회)를 넘으면 DLQ로 옮기고 세션을 `failed`,
+  `processing_failed`로 기록합니다. 이유는 [ADR-003](../docs/adr/ADR-003-job-queue.md)에 있습니다.
 
 ## 오디오 디코딩
 
