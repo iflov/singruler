@@ -184,6 +184,67 @@ describe('SessionsClient', () => {
     await waitFor(() => expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', true));
   });
 
+  async function regenerateFeedbackWithFakeTimers() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SessionsClient />
+      </QueryClientProvider>,
+    );
+    await screen.findByText('호흡 압력을 먼저 안정화하세요.');
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await advance(0);
+    expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', true);
+  }
+
+  it('waits for a new feedback id while still showing the previous feedback', async () => {
+    // The API keeps returning the old row until the worker replaces it.
+    await regenerateFeedbackWithFakeTimers();
+    const callsBefore = mocks.getFeedback.mock.calls.length;
+    await advance(10_000);
+
+    expect(mocks.getFeedback.mock.calls.length - callsBefore).toBe(5);
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+    expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
+    const button = screen.getByRole('button', { name: '피드백 생성 중...' });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(mocks.enqueueFeedback).toHaveBeenCalledTimes(1);
+
+    mocks.getFeedback.mockResolvedValue({
+      ...feedback,
+      body: '어택을 더 부드럽게 시작하세요.',
+      id: 'feedback-2',
+    });
+    // One poll interval, plus time for the query result to reach the component.
+    await advance(2_100);
+    expect(screen.getByText('어택을 더 부드럽게 시작하세요.')).toBeVisible();
+    expect(screen.queryByText('호흡 압력을 먼저 안정화하세요.')).toBeNull();
+    expect(screen.queryByText(/새 피드백을 만드는 중입니다/)).toBeNull();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+
+    const callsAfter = mocks.getFeedback.mock.calls.length;
+    await advance(60_000);
+    expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
+  });
+
+  it('keeps the previous feedback when regeneration never finishes', async () => {
+    await regenerateFeedbackWithFakeTimers();
+    await advance(120_000);
+    expect(screen.getByText(/아직 처리 중입니다/)).toBeVisible();
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+
+    await advance(18 * 60_000);
+    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+
+    const callsAfter = mocks.getFeedback.mock.calls.length;
+    await advance(60_000);
+    expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
+  });
+
   it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
     const uploaded: SessionResponse = {
       ...analyzedSession,

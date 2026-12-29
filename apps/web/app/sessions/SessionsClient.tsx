@@ -55,6 +55,7 @@ export function SessionsClient() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [queuedFeedback, setQueuedFeedback] = useState<{
+    previousId: string | null;
     requestedAt: number;
     sessionId: string;
     slow: boolean;
@@ -92,10 +93,14 @@ export function SessionsClient() {
     queryFn: () => getFeedback(selected?.id ?? ''),
     queryKey: ['feedback', selected?.id],
     refetchInterval: (query) => {
-      if (selected?.id !== queuedFeedback?.sessionId || query.state.data !== null) {
+      if (
+        queuedFeedback === null ||
+        selected?.id !== queuedFeedback.sessionId ||
+        isNewFeedback(query.state.data, queuedFeedback.previousId)
+      ) {
         return false;
       }
-      return queuedFeedback?.slow ? 15_000 : 2_000;
+      return queuedFeedback.slow ? 15_000 : 2_000;
     },
     // Otherwise a hidden tab stops checking but still reaches the give-up timer.
     refetchIntervalInBackground: true,
@@ -107,8 +112,7 @@ export function SessionsClient() {
     }
     if (
       selected?.id === queuedFeedback.sessionId &&
-      feedbackQuery.data !== null &&
-      feedbackQuery.data !== undefined
+      isNewFeedback(feedbackQuery.data, queuedFeedback.previousId)
     ) {
       setQueuedFeedback(null);
       return;
@@ -125,7 +129,9 @@ export function SessionsClient() {
       }
       if (selected?.id === queuedFeedback.sessionId) {
         setFeedbackError(
-          '아직 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 없으면 다시 요청해 주세요.',
+          queuedFeedback.previousId === null
+            ? '아직 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 없으면 다시 요청해 주세요.'
+            : '아직 새 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 그대로면 다시 요청해 주세요.',
         );
       }
       setQueuedFeedback(null);
@@ -195,10 +201,17 @@ export function SessionsClient() {
     try {
       // Without force the RAG worker returns the cached grounded feedback for an
       // unchanged flags hash, so re-requesting an existing result is a no-op.
-      const force = feedbackQuery.data !== undefined && feedbackQuery.data !== null;
-      await enqueueFeedback(selected.id, force);
-      queryClient.setQueryData<FeedbackResponse | null>(['feedback', selected.id], null);
-      setQueuedFeedback({ requestedAt: Date.now(), sessionId: selected.id, slow: false });
+      const previousId = feedbackQuery.data?.id ?? null;
+      await enqueueFeedback(selected.id, previousId !== null);
+      if (previousId === null) {
+        queryClient.setQueryData<FeedbackResponse | null>(['feedback', selected.id], null);
+      }
+      setQueuedFeedback({
+        previousId,
+        requestedAt: Date.now(),
+        sessionId: selected.id,
+        slow: false,
+      });
       await queryClient.invalidateQueries({ queryKey: ['feedback', selected.id] });
     } catch (error) {
       setFeedbackError(error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
@@ -283,7 +296,8 @@ export function SessionsClient() {
                 (feedbackQuery.error instanceof Error ? feedbackQuery.error.message : null)
               }
               feedbackQueued={
-                selected.id === queuedFeedback?.sessionId && feedbackQuery.data === null
+                selected.id === queuedFeedback?.sessionId &&
+                !isNewFeedback(feedbackQuery.data, queuedFeedback.previousId)
               }
               feedbackSlow={queuedFeedback?.slow ?? false}
               onFeedbackRequest={() => void handleFeedbackRequest()}
@@ -385,7 +399,16 @@ function SessionDetail({
                   : 'RAG 워커가 근거를 검색하고 있습니다.'}
             </p>
           ) : (
-            <FeedbackCard feedback={feedback} />
+            <>
+              {feedbackQueued ? (
+                <p className="muted">
+                  {feedbackSlow
+                    ? '아직 처리 중입니다. 완료되면 새 피드백으로 바뀌니 다시 요청하지 않아도 됩니다.'
+                    : '새 피드백을 만드는 중입니다. 완료될 때까지 이전 피드백을 보여 줍니다.'}
+                </p>
+              ) : null}
+              <FeedbackCard feedback={feedback} />
+            </>
           )}
         </section>
       ) : null}
@@ -417,6 +440,15 @@ function FeedbackCard({ feedback }: { feedback: FeedbackResponse }) {
       )}
     </article>
   );
+}
+
+// The worker replaces the row when it regenerates, so the id always changes. Until
+// then the API keeps returning the previous feedback.
+function isNewFeedback(
+  feedback: FeedbackResponse | null | undefined,
+  previousId: string | null,
+): boolean {
+  return feedback !== null && feedback !== undefined && feedback.id !== previousId;
 }
 
 function formatEvidence(evidence: Record<string, unknown>): string {
