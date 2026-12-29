@@ -11,7 +11,7 @@
 - Signed URL로 브라우저가 오디오를 GCS에 직접 업로드한다.
 - NestJS API는 인증·소유권·세션 상태와 Redis Streams 작업 제출을 담당한다.
 - Python `worker-audio`는 pYIN 지표와 `weakness_flags`를 저장한다.
-- `worker-rag`는 vector + `pg_trgm` 후보를 RRF로 합치고, cosine `0.30` gate를 넘을 때만 생성한다.
+- `worker-rag`는 vector + `pg_trgm` 후보를 RRF로 합치고, cosine 기준(bge-m3 `0.53`)을 넘을 때만 생성한다.
 - 생성 citation은 검색된 chunk id와 교집합일 때만 저장한다. 근거가 약하거나 citation이 무효면 `no_evidence`다.
 - 웹은 회원가입, 업로드, polling, 전체 지표·약점, feedback/citation, 세션 추세를 한 흐름으로 보여준다.
 
@@ -37,13 +37,15 @@ pYIN은 CPU에서 동작하고 합성 사인파·글리산도로 정확도와 �
 
 포트폴리오 데모의 답변률보다 근거 정합을 우선한다. similarity gate 아래에서는 생성 비용을 쓰지 않고, 모델이 검색 밖 id를 인용하면 grounded 결과로 저장하지 않는다. KB가 작은 초기에는 `no_evidence`가 늘지만, 실패가 사용자에게 보이고 평가 가능하다.
 
-현재 공개 E2E는 이 검색·gate·citation 흐름을 deterministic fake provider로 검증했다. DB의 모델 필드가 `gemini-2.5-flash`여도 실제 Gemini 호출로 설명하지 않는다. OpenAI/Vertex live provider는 key 안전 주입 승인 후 품질·지연·비용을 별도로 측정한다.
+2026-07-13 공개 E2E는 이 검색·gate·citation 흐름을 deterministic fake provider로 검증했다. 당시 DB의 모델 필드가 `gemini-2.5-flash`여도 실제 Gemini 호출로 설명하지 않는다. 2026-12-29부터 임베딩은 bge-m3, 생성은 Gemma 4 26B로 로컬 Ollama에서 돌린다. 근거가 있는 입력 13건은 모두 맞는 문서를 인용했고, 근거가 없는 5건은 인용하지 않았다. 검색 결과가 약점과 관련 있는지는 코드가 아니라 모델이 판단한다는 한계가 있다([ADR-008](../adr/ADR-008-llm-embedding.md)).
 
 ### GKE Standard와 정적 웹의 트레이드오프
 
-GKE Standard와 self-host stateful 서비스는 개인 MVP에는 운영 부담이 크다. 선택 이유는 Node API, 두 Python worker, Redis Streams, Postgres, 관측성의 실제 배포 경계를 학습·설명하기 위해서다. 실제 `asia-northeast3-a` GKE에 이 서비스들을 배포했고, Next.js는 정적 export + GCS + global HTTPS load balancer로 두어 프론트 Pod와 SSR 운영을 제거했다. 클러스터·ArgoCD·모델 기능을 더 늘리는 대신 핵심 수직 흐름을 먼저 완성했다.
+GKE Standard와 self-host stateful 서비스는 개인 MVP에는 운영 부담이 크다. 선택 이유는 Node API, 두 Python worker, Redis Streams, Postgres, 관측성의 실제 배포 경계를 학습·설명하기 위해서다. 2026-07-13에 실제 `asia-northeast3-a` GKE에 이 서비스들을 배포해 검증했고(지금은 운영하지 않는다), Next.js는 정적 export + GCS + global HTTPS load balancer로 두어 프론트 Pod와 SSR 운영을 제거했다. 클러스터·ArgoCD·모델 기능을 더 늘리는 대신 핵심 수직 흐름을 먼저 완성했다.
 
 ## 검증된 결과
+
+아래는 2026-07-13 기준이며, 공개 환경 결과는 당시의 기록이다.
 
 - NestJS unit 231개와 API E2E 13개.
 - pYIN/약점 worker-audio 37개.
@@ -62,13 +64,14 @@ GKE Standard와 self-host stateful 서비스는 개인 MVP에는 운영 부담�
 
 ## 남은 위험과 정직한 설명
 
-- 공개 웹은 `https://singruler.8-233-110-30.sslip.io`, API는 `https://api.34-128-139-202.sslip.io`에서 검증했다.
-- 실제 OpenAI/Vertex 품질·token usage·provider p50/p95는 측정하지 않았다. 공개 E2E는 deterministic fake provider였고 실제 모델 비용은 `$0`이다.
+- 공개 환경은 운영하지 않는다. 2026-07-13에 검증한 웹과 API 주소는 지금 접속되지 않는다.
+- 로컬 모델 평가는 생성 18건, 검색 24건, KB 문서 4개로 작다. 응답 시간 p50/p95는 측정하지 않았다.
+- OpenAI/Vertex 실제 호출은 검증하지 않았다. 2026-07-13 공개 E2E는 deterministic fake provider였고 실제 모델 비용은 `$0`이다.
 - Google OAuth callback은 공개 환경에서 아직 검증하지 않았다.
-- Loki pod는 실행 중이지만 GKE stdout collection path가 미검증이다.
+- 공개 환경에서 Loki pod를 띄웠지만 GKE stdout collection path는 검증하지 않았다.
 - worker-rag 전용 Prometheus duration/failure counter가 남았다.
 - 최종 60~90초 영상/GIF 캡처가 남았다.
 
 백업 권한은 첫 실행에서 `objectCreator`만으로 `gsutil`의 대상 list가 403을 반환해 실패했다. 현재 CronJob workflow에는 backup GSA의 `objectCreator + objectViewer` 조합이 필요하다는 운영 교훈을 얻었고, 권한 보완 후 생성과 복원을 모두 검증했다.
 
-면접에서 사용할 정확한 문장은 “공개 GKE 환경에서 회원가입부터 GCS 업로드, Python 분석 worker, Redis Streams, Postgres, grounded citation까지 수직 흐름을 검증했다. 현재 RAG는 deterministic fake provider이고 OpenAI/Vertex live 품질·지연·비용은 아직 측정하지 않았다”이다.
+면접에서 사용할 정확한 문장은 “2026년 7월 공개 GKE 환경에서 회원가입부터 GCS 업로드, Python 분석 worker, Redis Streams, Postgres, grounded citation까지 수직 흐름을 fake provider로 검증했다. 지금은 공개 환경을 내리고 로컬에서 실행하며, RAG는 로컬 bge-m3와 Gemma 4로 실제 피드백을 생성한다. 평가 입력이 적어 품질 수치는 초기 결과로만 말한다”이다.

@@ -55,7 +55,7 @@ docker compose run --rm worker-rag python -c "from worker_rag.config import load
 
 컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있으면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다.
 
-DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 현재 임베딩 모델의 벡터가 없는 조각이 하나라도 있으면 새 피드백을 만들지 않고 잡을 실패로 둔다. 과거 피드백은 그대로 남고, 잡은 약 5분마다 재시도되다가 약 15분 뒤 `feedback:dlq`로 간다. 그 뒤에 재색인했다면 피드백을 다시 요청한다. 워커가 fake로 잘못 떠 있을 때도 같다.
+DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 현재 임베딩 모델의 벡터가 없는 조각이 하나라도 있으면 KB 검색이 필요한 잡은 새 피드백을 만들지 않고 실패로 둔다. 이때 과거 피드백은 그대로 남고, 잡은 약 5분마다 재시도되다가 약 15분 뒤 `feedback:dlq`로 간다. 그 뒤에 재색인했다면 피드백을 다시 요청한다. 워커가 fake로 잘못 떠 있을 때도 같다. KB를 검색하지 않는 두 경우는 색인을 기다리지 않는다. 약점이 없는 세션은 근거 없음으로 저장하며 과거 피드백을 대체하고, `force`가 아닌 요청에 같은 약점 조합과 같은 생성 모델의 저장본이 있으면 그대로 쓴다.
 
 ## 외부 provider 실행
 

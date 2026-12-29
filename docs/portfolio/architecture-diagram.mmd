@@ -1,5 +1,6 @@
-%% SingRuler public GKE deployment verified on 2026-07-13.
-%% Solid lines are exercised by the public E2E. Dashed provider lines are implemented but not live-verified.
+%% SingRuler public GKE deployment verified on 2026-07-13. It is not running now.
+%% Solid lines were exercised by that public E2E, except Ollama, which is verified on local Compose (2026-12-29).
+%% Dashed provider lines are implemented but not live-verified.
 
 flowchart TB
     USER["Browser<br/>public HTTPS"]
@@ -7,7 +8,7 @@ flowchart TB
     AUDIO_STORE["GCS audio bucket<br/>Signed URL upload"]
     BACKUP_STORE["GCS backup bucket<br/>gzip SQL"]
 
-    subgraph GKE["GKE Standard · asia-northeast3-a · live"]
+    subgraph GKE["GKE Standard · asia-northeast3-a · verified 2026-07-13, not running"]
         API["NestJS API<br/>auth · ownership · signed URL · session · feedback"]
         QUEUE[("redis-queue<br/>analysis:jobs · feedback:jobs · DLQ")]
         SESSION[("redis-session<br/>refresh rotation · cache")]
@@ -15,12 +16,13 @@ flowchart TB
         WA["worker-audio<br/>librosa pYIN · weakness rules"]
         WR["worker-rag<br/>vector + pg_trgm · similarity/citation gates"]
         BACKUP["Postgres backup CronJob<br/>GSA via Workload Identity"]
-        OBS["Prometheus · Grafana · Loki · kube-state-metrics<br/>pods running · stdout collection pending"]
+        OBS["Prometheus · Grafana · Loki · kube-state-metrics<br/>stdout collection not verified"]
     end
 
-    FAKE["deterministic fake provider<br/>active public RAG E2E"]
-    OPENAI["OpenAI text-embedding-3-large<br/>implementation present · key/live smoke pending"]
-    VERTEX["Vertex Gemini 2.5 Flash<br/>implementation present · key/live smoke pending"]
+    OLLAMA["Ollama on the local machine<br/>bge-m3 embedding · Gemma 4 26B generation"]
+    FAKE["deterministic fake provider<br/>Compose default · 2026-07-13 public E2E"]
+    OPENAI["OpenAI embedding<br/>selectable · not live-verified"]
+    VERTEX["Vertex Gemini<br/>selectable · not live-verified"]
 
     USER --> WEB
     WEB -->|"REST + httpOnly refresh cookie"| API
@@ -36,7 +38,8 @@ flowchart TB
     WR -->|"KB chunks + feedback + citations"| DB
     BACKUP -->|"pg_dump read"| DB
     BACKUP -->|"objectCreator + objectViewer"| BACKUP_STORE
-    WR -->|"current embedding + generation"| FAKE
+    WR -->|"local embedding + generation"| OLLAMA
+    WR -->|"default without a model"| FAKE
     WR -.->|"query / reindex embedding"| OPENAI
     WR -.->|"strict JSON generation"| VERTEX
     API -.->|"health · HTTP · queue metrics · logs"| OBS

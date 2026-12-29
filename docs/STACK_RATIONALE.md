@@ -11,25 +11,25 @@
 
 ## 스택 요약
 
-| 영역              | 선택                                   | 한 줄 이유                                              | ADR |
-| ----------------- | -------------------------------------- | ------------------------------------------------------- | --- |
-| 오케스트레이션    | GKE Standard                           | 회사들이 쓰는 매니지드 K8s 운영 경험, 컨트롤플레인 무료 | 001 |
-| 노드              | e2-standard-2 + (2차)Spot worker 풀    | 버스트 워커는 Spot으로 비용 방어                        | 001 |
-| 로컬 dev          | kind                                   | dev/prod parity(prod=정통 K8s)                          | 001 |
-| API               | NestJS                                 | 표준 포맷·가드 한 곳 강제, 주력 스택                    | 002 |
-| 잡 큐             | Redis Streams                          | 언어 중립(Node↔Python), 추가 인프라 0                   | 003 |
-| 피치 추출         | librosa pYIN                           | 가벼움·빠른 기동, 추세 분석엔 충분                      | 004 |
-| DB                | self-host Postgres 16 + pgvector       | 비용·학습, 관계형+벡터 한 DB                            | 005 |
-| Redis             | 2개 분리(queue / session+cache)        | 장애·부하 격리                                          | 005 |
-| 오브젝트 스토리지 | GCS + Signed URL + Lifecycle           | DB·PVC 회피, API 부하 경감                              | 006 |
-| 인증              | 직접 구현 + OAuth 2.1, 하이브리드 토큰 | 밑바닥 이해 증명, Redis(검증)+Postgres(감사)            | 007 |
-| 임베딩            | OpenAI text-embedding-3-large          | self-host 부담 0, 하이브리드 검색 보강                  | 008 |
-| 생성              | Gemini via Vertex AI (Flash)           | GCP 정합성(IAM·빌링·Workload Identity)                  | 008 |
-| 관측성            | Prometheus + Grafana + Loki            | 직접 운영, barebones에 이미 구성                        | 009 |
-| IaC               | Terraform                              | 인프라 코드화·재현                                      | 010 |
-| CI                | GitHub Actions                         | lint→test→빌드→Artifact Registry                        | 010 |
-| CD                | (1차)kubectl → (2차)ArgoCD             | GitOps로 진화                                           | 010 |
-| 프론트            | Next.js 정적 export → GCS              | 풀스택 키워드 + 클러스터 메모리 0 부담                  | 011 |
+| 영역              | 선택                                   | 한 줄 이유                                                | ADR |
+| ----------------- | -------------------------------------- | --------------------------------------------------------- | --- |
+| 오케스트레이션    | GKE Standard                           | 회사들이 쓰는 매니지드 K8s 운영 경험, 컨트롤플레인 무료   | 001 |
+| 노드              | e2-standard-2 + (2차)Spot worker 풀    | 버스트 워커는 Spot으로 비용 방어                          | 001 |
+| 로컬 dev          | kind                                   | dev/prod parity(prod=정통 K8s)                            | 001 |
+| API               | NestJS                                 | 표준 포맷·가드 한 곳 강제, 주력 스택                      | 002 |
+| 잡 큐             | Redis Streams                          | 언어 중립(Node↔Python), 추가 인프라 0                     | 003 |
+| 피치 추출         | librosa pYIN                           | 가벼움·빠른 기동, 추세 분석엔 충분                        | 004 |
+| DB                | self-host Postgres 16 + pgvector       | 비용·학습, 관계형+벡터 한 DB                              | 005 |
+| Redis             | 2개 분리(queue / session+cache)        | 장애·부하 격리                                            | 005 |
+| 오브젝트 스토리지 | GCS + Signed URL + Lifecycle           | DB·PVC 회피, API 부하 경감                                | 006 |
+| 인증              | 직접 구현 + OAuth 2.1, 하이브리드 토큰 | 밑바닥 이해 증명, Redis(검증)+Postgres(감사)              | 007 |
+| 임베딩            | bge-m3 (로컬 Ollama, 1024차원)         | 외부 키·호출 비용 없음, 비교 시험에서 맞는 문서 1위 23/24 | 008 |
+| 생성              | Gemma 4 26B-A4B (로컬 Ollama)          | 외부 키·호출 비용 없음, 비교 시험에서 인용 13/13          | 008 |
+| 관측성            | Prometheus + Grafana + Loki            | 직접 운영, barebones에 이미 구성                          | 009 |
+| IaC               | Terraform                              | 인프라 코드화·재현                                        | 010 |
+| CI                | GitHub Actions                         | lint→test→빌드→Artifact Registry                          | 010 |
+| CD                | (1차)kubectl → (2차)ArgoCD             | GitOps로 진화                                             | 010 |
+| 프론트            | Next.js 정적 export → GCS              | 풀스택 키워드 + 클러스터 메모리 0 부담                    | 011 |
 
 ## 의도적으로 "안 쓴" 것 (적정 규모의 증거)
 

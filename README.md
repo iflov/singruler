@@ -2,11 +2,10 @@
 
 코인노래방에서 직접 녹음한 음원을 업로드하면 pYIN 기반 지표와 약점 변화를 분석하고, 발성 지식베이스의 출처가 붙은 연습 피드백을 제공하는 멀티유저 서비스입니다. 원곡 점수 대신 사용자 자신의 세션 추세를 봅니다.
 
-> 현재 상태: 공개 GKE 환경에서 회원가입 → GCS 업로드 → pYIN 분석 → RAG 피드백/citation 수직 흐름을 검증했습니다. 현재 공개 RAG 데모는 외부 모델 대신 deterministic fake provider를 사용하며, OpenAI/Vertex live 호출은 아직 검증하지 않았습니다.
+> 현재 상태: 공개 환경은 운영하지 않으며 로컬 Docker Compose로 실행합니다. 2026-07-13에는 공개 GKE 환경에서 회원가입 → GCS 업로드 → pYIN 분석 → RAG 피드백/citation 수직 흐름을 검증했습니다(당시 RAG는 deterministic fake provider). 지금 RAG는 로컬 Ollama 모델(임베딩 bge-m3, 생성 Gemma 4 26B)로 동작하며, 모델을 부르지 않는 fake provider가 Compose 기본값입니다.
 
-- 공개 웹: **[https://singruler.8-233-110-30.sslip.io](https://singruler.8-233-110-30.sslip.io)**
-- API health: **[https://api.34-128-139-202.sslip.io/v1/system/health](https://api.34-128-139-202.sslip.io/v1/system/health)**
-- 현재 상태 근거: [포트폴리오 준비 상태](docs/verification/portfolio-readiness-2026-07-13.md)
+- 공개 웹/API: 미배포. 2026-07-13 검증 당시의 주소는 접속되지 않습니다(2026-12-29 확인)
+- 2026-07-13 검증 근거: [포트폴리오 준비 상태](docs/verification/portfolio-readiness-2026-07-13.md)
 - 아키텍처 정본: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 기술 결정: [ADR 목록](docs/adr/README.md)
 - 포트폴리오 산출물: [docs/portfolio/README.md](docs/portfolio/README.md)
@@ -22,7 +21,7 @@
 
 ## 실제 구현 아키텍처
 
-실선은 공개 GKE 환경에서 검증한 데이터 흐름입니다. 외부 OpenAI/Vertex 경로는 구현만 존재하고 live credential 검증 전이므로 점선으로 구분합니다. 원본 Mermaid는 [architecture-diagram.mmd](docs/portfolio/architecture-diagram.mmd)에 있습니다.
+실선은 검증한 데이터 흐름입니다. API·큐·워커·저장소는 2026-07-13 공개 GKE 환경에서, Ollama 경로는 로컬 Compose에서 확인했습니다. OpenAI/Vertex는 설정으로 고를 수 있지만 실제 호출은 검증하지 않아 점선으로 구분합니다. 원본 Mermaid는 [architecture-diagram.mmd](docs/portfolio/architecture-diagram.mmd)에 있습니다.
 
 ```mermaid
 flowchart TB
@@ -34,9 +33,10 @@ flowchart TB
     PG[("Postgres 16 + pgvector<br/>세션 · 지표 · KB · 피드백")]
     AUDIO["worker-audio<br/>librosa pYIN · weakness rules"]
     RAG["worker-rag<br/>hybrid search · similarity/citation gates"]
-    FAKE["deterministic fake provider<br/>현재 공개 데모"]
-    OPENAI["OpenAI embedding<br/>구현됨 · live 검증 대기"]
-    VERTEX["Vertex Gemini<br/>구현됨 · live 검증 대기"]
+    OLLAMA["Ollama 로컬 모델<br/>bge-m3 · Gemma 4 26B"]
+    FAKE["deterministic fake provider<br/>Compose 기본값"]
+    OPENAI["OpenAI embedding<br/>선택 가능 · 실제 호출 미검증"]
+    VERTEX["Vertex Gemini<br/>선택 가능 · 실제 호출 미검증"]
     OBS["Prometheus · Grafana · Loki<br/>GKE 배포 · stdout 수집 경로 보강 대기"]
 
     WEB -->|"REST + refresh cookie"| API
@@ -50,6 +50,7 @@ flowchart TB
     AUDIO -->|"metrics + flags"| PG
     RQ -->|"XREADGROUP feedback"| RAG
     RAG --> PG
+    RAG --> OLLAMA
     RAG --> FAKE
     RAG -.-> OPENAI
     RAG -.-> VERTEX
@@ -68,7 +69,7 @@ docker compose run --rm worker-rag python -c "from worker_rag.config import load
 curl http://localhost:3000/v1/system/health
 ```
 
-`migrate` 서비스가 빈 Postgres에도 migration을 먼저 적용한 뒤 API와 두 Python worker를 시작합니다. 로컬 `worker-rag`는 외부 API 비용이 없는 fake provider를 기본 사용하며, 저장소의 자체 작성 [demo KB](kb/)를 검색합니다.
+`migrate` 서비스가 빈 Postgres에도 migration을 먼저 적용한 뒤 API와 두 Python worker를 시작합니다. 로컬 `worker-rag`는 외부 API 비용이 없는 fake provider를 기본 사용하며, 저장소의 자체 작성 [demo KB](kb/)를 검색합니다. 로컬 모델로 피드백을 만들려면 [worker-rag 로컬 모델 실행](worker-rag/README.md#로컬-모델-실행)을 따릅니다.
 
 웹 실행:
 
@@ -112,7 +113,7 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 - `scripts/deploy-web.sh`: Next.js static export를 Terraform-managed web bucket으로 동기화합니다.
 - `.github/workflows/ci.yml`: API, web, 두 worker와 세 컨테이너 이미지를 검증합니다. 실제 push/deploy 단계는 credential 구성 전까지 넣지 않았습니다.
 
-GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load balancer를 실제 생성했고 `asia-northeast3-a`에서 서비스가 실행 중입니다. 운영 Secret과 project 식별자는 문서에 기록하지 않습니다.
+GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load balancer를 실제 생성해 2026-07-13에 `asia-northeast3-a`에서 서비스를 검증했습니다. 지금은 운영하지 않으며, 다시 배포하려면 [ADR-008](docs/adr/ADR-008-llm-embedding.md)에 적은 worker-rag 설정을 먼저 정해야 합니다. 운영 Secret과 project 식별자는 문서에 기록하지 않습니다.
 
 ## 포트폴리오 자료
 
@@ -124,8 +125,10 @@ GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load 
 
 ## 남은 위험
 
-- 실제 OpenAI/Vertex 호출의 품질·token usage·provider p50/p95가 아직 없습니다. 공개 E2E의 `gemini-2.5-flash` 모델 필드는 fake provider 구성값이며 실제 Gemini 호출 증거가 아닙니다.
+- 로컬 모델의 평가 입력이 적습니다(생성 18건, 검색 24건, KB 문서 4개). 결과와 한계는 [ADR-008](docs/adr/ADR-008-llm-embedding.md)에 있습니다. 응답 시간 p50/p95는 아직 측정하지 않았습니다.
+- 피드백은 Ollama가 켜져 있을 때만 생성됩니다. 꺼져 있으면 잡이 재시도되고 한도를 넘으면 DLQ로 갑니다.
+- OpenAI/Vertex 실제 호출은 검증하지 않았습니다. 2026-07-13 공개 E2E의 `gemini-2.5-flash` 모델 필드는 fake provider 구성값이며 실제 Gemini 호출 증거가 아닙니다.
 - Google OAuth callback은 공개 환경에서 아직 검증하지 않았습니다.
 - worker-rag는 로그·DLQ·queue gauge가 있으나 전용 처리시간 Prometheus metric은 아직 없습니다.
-- Loki는 실행 중이지만 GKE stdout을 수집하는 경로는 아직 검증하지 않았습니다.
+- Loki 매니페스트는 있지만 GKE stdout을 수집하는 경로는 아직 검증하지 않았습니다.
 - 60~90초 데모 GIF/영상 캡처가 남았습니다.

@@ -2,7 +2,7 @@
 
 SingRuler는 사용자가 직접 녹음한 음원을 객관 지표로 분석하고, 발성 KB의 출처가 붙은 연습 피드백으로 연결한다. 원곡 대비 채점이 아니라 같은 사용자의 세션 추세를 본다.
 
-> 이 문서는 2026-07-13 저장소 구현을 기준으로 한다. 로컬 Compose 흐름은 검증됐고 GKE/GCS 패키지는 render/validate됐지만 공개 환경에는 아직 배포하지 않았다. 결정 근거는 [ADR 목록](adr/README.md)에 있다.
+> 이 문서는 2026-07-13 저장소 구현을 기준으로 하며, RAG 모델과 배포 상태는 2026-12-29에 맞춰 고쳤다. 로컬 Compose 흐름을 검증했고, 공개 GKE 환경은 2026-07-13에 검증한 뒤 지금은 운영하지 않는다. 결정 근거는 [ADR 목록](adr/README.md)에 있다.
 
 ## 구조
 
@@ -18,8 +18,7 @@ flowchart TB
     PG[("Postgres + pgvector")]
     WA["worker-audio / pYIN"]
     WR["worker-rag / grounded feedback"]
-    OAI["OpenAI embedding"]
-    GEM["Vertex Gemini"]
+    LLM["Ollama 로컬 모델<br/>bge-m3 · Gemma 4 26B"]
     OBS["Prometheus · Grafana · Loki"]
 
     WEB --> API
@@ -33,8 +32,7 @@ flowchart TB
     WA --> PG
     RQ --> WR
     WR --> PG
-    WR --> OAI
-    WR --> GEM
+    WR --> LLM
     API -.-> OBS
     WA -.-> OBS
 ```
@@ -47,21 +45,21 @@ flowchart TB
 4. `worker-audio`가 consumer group으로 읽어 최대 10분 오디오의 pYIN 지표와 `weakness_flags`, outbox 처리 영수증을 같은 트랜잭션 경계에서 저장하고 ACK한다. transient 실패는 reclaim하고 재시도 소진 후에만 세션을 `failed`로 전이해 DLQ로 보낸다.
 5. 웹의 피드백 요청은 `feedback:jobs`로 분리된다.
 6. `worker-rag`는 약점 플래그를 query로 만들고 vector + trigram 후보를 RRF로 합친다.
-7. 최고 cosine이 `0.30` 미만이면 생성 호출 없이 `no_evidence`를 저장한다.
+7. 최고 cosine이 기준(bge-m3 `0.53`, 모델별 기본값은 `worker_rag/config.py`) 미만이면 생성 호출 없이 `no_evidence`를 저장한다.
 8. 생성 결과의 citation id가 검색된 chunk id와 교집합일 때만 grounded feedback을 저장한다.
 
 ## 경계와 책임
 
-| 컴포넌트      | 책임                                                         | 현재 검증                                           |
-| ------------- | ------------------------------------------------------------ | --------------------------------------------------- |
-| Next.js web   | 회원가입, 업로드, polling, 지표/약점/feedback/citation/추세  | Vitest, typecheck, lint, static build               |
-| NestJS API    | 인증, 소유권, Signed URL, 세션·피드백 API, health/metrics    | unit + Postgres/Redis/fake-GCS E2E                  |
-| worker-audio  | 오디오 다운로드, pYIN, 약점 규칙, reclaim/DLQ                | 합성 신호 37 tests + Compose                        |
-| worker-rag    | KB reindex, hybrid search, gates, feedback 저장, reclaim/DLQ | 29 tests + Compose grounded smoke                   |
-| Postgres      | 사용자·세션·지표·KB·citation 감사 데이터                     | migration + E2E                                     |
-| Redis queue   | Node↔Python 비동기 작업                                      | 두 stream의 queue/pending metric 포함               |
-| Redis session | refresh token rotation 검증과 cache                          | auth tests/E2E                                      |
-| GKE/GCS       | 공개 실행·오디오/정적 웹/백업                                | Terraform validate + Kustomize render, live pending |
+| 컴포넌트      | 책임                                                         | 현재 검증                                     |
+| ------------- | ------------------------------------------------------------ | --------------------------------------------- |
+| Next.js web   | 회원가입, 업로드, polling, 지표/약점/feedback/citation/추세  | Vitest, typecheck, lint, static build         |
+| NestJS API    | 인증, 소유권, Signed URL, 세션·피드백 API, health/metrics    | unit + Postgres/Redis/fake-GCS E2E            |
+| worker-audio  | 오디오 다운로드, pYIN, 약점 규칙, reclaim/DLQ                | 합성 신호 37 tests + Compose                  |
+| worker-rag    | KB reindex, hybrid search, gates, feedback 저장, reclaim/DLQ | 29 tests + Compose grounded smoke             |
+| Postgres      | 사용자·세션·지표·KB·citation 감사 데이터                     | migration + E2E                               |
+| Redis queue   | Node↔Python 비동기 작업                                      | 두 stream의 queue/pending metric 포함         |
+| Redis session | refresh token rotation 검증과 cache                          | auth tests/E2E                                |
+| GKE/GCS       | 공개 실행·오디오/정적 웹/백업                                | 2026-07-13 공개 환경 검증, 현재 운영하지 않음 |
 
 ## 핵심 기술 결정과 트레이드오프
 
@@ -85,4 +83,4 @@ Loki 매니페스트만으로 GKE stdout 수집이 완성되지는 않는다. Al
 
 ## 배포 상태
 
-저장소는 기존 GKE 클러스터를 전제로 한다. Terraform은 GCS와 Spot worker pool을 관리하고, Kubernetes는 stateful dependencies부터 migration, API, 두 worker, 관측성까지 선언한다. 실제 project/IAM/Artifact Registry/DNS/Secret과 live rollout 증거는 아직 없다. 따라서 “GKE에서 운영 중”이 아니라 “GKE 배포 패키지 검증 완료, 공개 rollout 대기”가 정확한 표현이다.
+저장소는 기존 GKE 클러스터를 전제로 한다. Terraform은 GCS와 Spot worker pool을 관리하고, Kubernetes는 stateful dependencies부터 migration, API, 두 worker, 관측성까지 선언한다. 2026-07-13에 공개 GKE 환경으로 배포해 수직 흐름을 검증했고([검증 기록](verification/portfolio-readiness-2026-07-13.md)), 지금은 운영하지 않는다. 따라서 “GKE에서 운영 중”이 아니라 “공개 GKE 배포를 검증했고 현재는 로컬에서 실행”이 정확한 표현이다. GKE 워커는 로컬 Ollama에 닿지 않으므로 다시 배포하려면 [ADR-008](adr/ADR-008-llm-embedding.md)에 적은 worker-rag 설정을 먼저 정해야 한다.

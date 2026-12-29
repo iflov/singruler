@@ -6,6 +6,8 @@
 
 ## 캡처 전 gate
 
+공개 환경은 지금 운영하지 않는다. 체크된 항목은 2026-07-13 공개 환경의 결과이며, 공개 URL로 캡처하려면 다시 배포한 뒤 모두 새로 확인한다.
+
 - [x] 공개 web `https://singruler.8-233-110-30.sslip.io`와 API health `https://api.34-128-139-202.sslip.io/v1/system/health`가 HTTPS 200이다.
 - [x] API, worker-audio, worker-rag, Postgres, Redis 2개가 Running이고 migration이 Completed다.
 - [x] 공개 E2E에서 `range-expansion.md` KB citation 저장을 확인했다.
@@ -13,7 +15,7 @@
 - [ ] 테스트 전용 계정과 직접 녹음한 5~10초 WAV를 사용한다.
 - [ ] 브라우저에 개인 이메일, 토큰, DevTools, terminal, cloud project id가 보이지 않는다.
 - [ ] 첫 실행 cold start를 피하려고 같은 흐름을 한 번 예열한다.
-- [ ] 영상 시작 또는 캡션에서 현재 RAG가 deterministic fake provider임을 밝힌다.
+- [ ] 영상 시작 또는 캡션에서 RAG가 로컬 모델(bge-m3, Gemma 4 26B)인지 deterministic fake provider인지 밝힌다.
 
 ## 타임라인
 
@@ -29,7 +31,7 @@
 
 분석·피드백 polling이 길면 기다리는 장면을 빠르게 잘라내되, 상태 전환 자체는 숨기지 않는다.
 
-현재 공개 E2E는 전체 13초 안에 완료됐다. 이는 회원가입부터 citation까지의 단일 실행 시간이며 provider p50/p95가 아니다. `gemini-2.5-flash` 모델 필드가 화면에 보이더라도 실제 Gemini 호출로 설명하지 않는다.
+2026-07-13 공개 E2E는 fake provider로 전체 13초 안에 완료됐다. 이는 회원가입부터 citation까지의 단일 실행 시간이며 provider p50/p95가 아니다. 당시 기록에 `gemini-2.5-flash` 모델 필드가 보이더라도 실제 Gemini 호출로 설명하지 않는다.
 
 ## 실패 시 보여줄 메시지
 
@@ -48,7 +50,7 @@ cd apps/web
 NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 corepack yarn dev
 ```
 
-로컬 리허설은 화면 구성 확인용이다. 최종 미디어는 위 공개 URL에서 캡처하되, 현재는 fake-provider 환경임을 화면이나 설명에 명시한다.
+위 명령은 fake provider로 실행한다. 로컬 모델의 피드백을 캡처하려면 [worker-rag 로컬 모델 실행](../../worker-rag/README.md#로컬-모델-실행)을 따르고, 로컬 환경이라는 점을 화면이나 설명에 밝힌다.
 
 ## 미디어 생성
 
@@ -68,4 +70,4 @@ ffmpeg -i demo.mp4 -i /tmp/singruler-palette.png -filter_complex "fps=12,scale=1
 - 실제 공개 URL과 캡처 일자를 README에 기록한다.
 - 배포를 중단했다면 README URL도 즉시 `미배포`로 되돌린다.
 
-현재 상태: 공개 환경과 데모 흐름은 준비됐지만 GIF/MP4 파일은 아직 캡처하지 않았다.
+현재 상태: 데모 흐름은 준비됐지만 공개 환경은 운영하지 않으며 GIF/MP4 파일은 아직 캡처하지 않았다.

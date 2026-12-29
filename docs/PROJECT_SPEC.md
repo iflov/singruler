@@ -22,7 +22,7 @@
 
 ## 2. 아키텍처 (요약)
 
-`Next 정적 SPA(GCS)` → `NestJS API(GKE)` → `Redis Streams` → `Python 워커(Spot)` → `Postgres+pgvector` → `RAG 워커(OpenAI 임베딩 + Gemini 생성)`. 오디오는 GCS(Signed URL). 관측성 Prometheus/Grafana/Loki. 상세는 ARCHITECTURE.md.
+`Next 정적 SPA(GCS)` → `NestJS API(GKE)` → `Redis Streams` → `Python 워커(Spot)` → `Postgres+pgvector` → `RAG 워커(로컬 Ollama: bge-m3 임베딩 + Gemma 4 생성)`. 오디오는 GCS(Signed URL). 관측성 Prometheus/Grafana/Loki. 상세는 ARCHITECTURE.md.
 
 ## 3. 오디오 지표 (세션 단위 집계, 시계열)
 
@@ -43,7 +43,7 @@ CREP… 대신 **pYIN**으로 f0 추출(ADR-004), confidence 필터.
 ## 4. RAG (ADR-008)
 
 - KB 소스: **보컬 기법 노트**(피드백 근거) + **세션 저널**(주관, 객관 지표와 융합). Obsidian 마크다운으로 작성.
-- 파이프라인: KB 청킹 → OpenAI 임베딩 → pgvector. 피드백 시 weakness_flags → 검색(벡터 + pg_trgm 하이브리드) → Gemini 생성(citation 필수).
+- 파이프라인: KB 청킹 → bge-m3 임베딩(1024차원) → pgvector. 피드백 시 weakness_flags → 검색(벡터 + pg_trgm 하이브리드) → Gemma 4 생성(citation 필수). 모델은 provider 설정으로 바꿀 수 있다.
 - **RAG vs SQL 분리**: "어떻게 연습?"=RAG / "가장 안정적 세션은?"=SQL. 라우팅으로 분기.
 - 할루시네이션 가드: 유사도 임계값 미만이면 LLM 스킵 + "근거 없음".
 
