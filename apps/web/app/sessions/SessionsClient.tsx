@@ -429,6 +429,7 @@ function FeedbackCard({ feedback }: { feedback: FeedbackResponse }) {
         <span className="statusBadge">{feedback.status}</span>
         <small className="muted">{feedback.model}</small>
       </div>
+      <small className="muted">만든 시각: {new Date(feedback.createdAt).toLocaleString()}</small>
       <p>{feedback.body}</p>
       <h4>출처</h4>
       {feedback.citations.length === 0 ? (

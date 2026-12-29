@@ -117,6 +117,22 @@ describe('SessionsClient', () => {
     expect(screen.getByText('조용한 어택으로 시작하세요.')).toBeVisible();
   });
 
+  it.each(['grounded', 'no_evidence'] as const)(
+    'shows when %s feedback was created',
+    async (feedbackStatus) => {
+      mocks.getFeedback.mockResolvedValue({ ...feedback, status: feedbackStatus });
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <SessionsClient />
+        </QueryClientProvider>,
+      );
+
+      const createdAt = new Date(feedback.createdAt).toLocaleString();
+      expect(await screen.findByText(`만든 시각: ${createdAt}`)).toBeVisible();
+    },
+  );
+
   async function requestFeedbackWithFakeTimers() {
     mocks.getFeedback.mockResolvedValue(null);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -229,6 +245,20 @@ describe('SessionsClient', () => {
     const callsAfter = mocks.getFeedback.mock.calls.length;
     await advance(60_000);
     expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
+  });
+
+  it('shows a new creation time when the regenerated text is the same', async () => {
+    await regenerateFeedbackWithFakeTimers();
+    const before = new Date(feedback.createdAt).toLocaleString();
+    expect(screen.getByText(`만든 시각: ${before}`)).toBeVisible();
+
+    const createdAt = '2026-01-01T00:05:00.000Z';
+    mocks.getFeedback.mockResolvedValue({ ...feedback, createdAt, id: 'feedback-2' });
+    await advance(2_100);
+    const after = new Date(createdAt).toLocaleString();
+    expect(screen.getByText(`만든 시각: ${after}`)).toBeVisible();
+    expect(screen.queryByText(`만든 시각: ${before}`)).toBeNull();
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
   });
 
   it('keeps the previous feedback when regeneration never finishes', async () => {
