@@ -9,12 +9,15 @@
 ## 1. 제품 결정
 
 ### 1-1. "원곡 대비 채점"을 하지 않는 이유
+
 원곡의 ground-truth 멜로디 확보가 (저작권·데이터 접근·보컬 분리) 막힌다. → **레퍼런스 없는 자기 시계열 분석**으로 전환. 측정 일관성만 있으면 추세는 잡힌다.
 
 ### 1-2. 두 레이어 (차별점)
+
 **오디오 = "무슨 일이 일어났는가"(지표)** → **RAG = "그래서 뭘 해야 하는가"(근거 해석)**. 객관 지표 + 주관 저널 융합이 유니크 포인트.
 
 ### 1-3. 멀티유저 공개 서비스
+
 실 URL 배포. 사용자별 데이터 격리(인증), 오디오 수명주기 관리, rate limit, 관측성, 운영 자동화가 모두 실제로 필요 → 인프라 선택이 과설계가 아니라 정당화됨.
 
 ## 2. 아키텍처 (요약)
@@ -25,15 +28,15 @@
 
 CREP… 대신 **pYIN**으로 f0 추출(ADR-004), confidence 필터.
 
-| 지표 | 정의 |
-|---|---|
-| pitch_stability_cents | 지속음 피치 표준편차(cents), 낮을수록 안정 |
-| vibrato_rate_hz / extent_cents | 비브라토 주기 / 진폭 |
-| f0_min_hz / f0_max_hz | 음역(robust min/max) |
-| voiced_ratio | 발성 프레임 비율 |
-| dynamic_range_db | 다이내믹스 폭 |
-| longest_sustain_s | 최장 지속 발성 |
-| duration_s | 세션 길이 |
+| 지표                           | 정의                                       |
+| ------------------------------ | ------------------------------------------ |
+| pitch_stability_cents          | 지속음 피치 표준편차(cents), 낮을수록 안정 |
+| vibrato_rate_hz / extent_cents | 비브라토 주기 / 진폭                       |
+| f0_min_hz / f0_max_hz          | 음역(robust min/max)                       |
+| voiced_ratio                   | 발성 프레임 비율                           |
+| dynamic_range_db               | 다이내믹스 폭                              |
+| longest_sustain_s              | 최장 지속 발성                             |
+| duration_s                     | 세션 길이                                  |
 
 지표 → 임계값 규칙 → `weakness_flags`(예: `unstable_sustain`, `high_range_regression`) → RAG 검색 쿼리 입력.
 
@@ -70,16 +73,16 @@ feedback_citations(feedback_id FK, chunk_id FK)
 
 ## 6. API (NestJS) — 응답 `{ code, message, data }`
 
-| Method | Path | 설명 |
-|---|---|---|
-| POST | /auth/register, /auth/login, /auth/refresh, /auth/oauth/google | 인증 (ADR-007) |
-| POST | /sessions/upload-url | 업로드용 Signed URL 발급 (ADR-006) |
-| POST | /sessions | 업로드 완료 알림 → 세션 생성 + 잡 적재 |
-| GET | /sessions, /sessions/:id, /sessions/:id/metrics | 조회(소유자 검증) |
-| GET | /trends?metric= | 지표 시계열 |
-| GET | /sessions/:id/feedback / POST 재생성 | RAG 피드백 |
-| POST | /kb/reindex | KB 재임베딩 |
-| POST | /ask | 자연어 질의(RAG+SQL 라우팅) |
+| Method | Path                                                           | 설명                                   |
+| ------ | -------------------------------------------------------------- | -------------------------------------- |
+| POST   | /auth/register, /auth/login, /auth/refresh, /auth/oauth/google | 인증 (ADR-007)                         |
+| POST   | /sessions/upload-url                                           | 업로드용 Signed URL 발급 (ADR-006)     |
+| POST   | /sessions                                                      | 업로드 완료 알림 → 세션 생성 + 잡 적재 |
+| GET    | /sessions, /sessions/:id, /sessions/:id/metrics                | 조회(소유자 검증)                      |
+| GET    | /trends?metric=                                                | 지표 시계열                            |
+| GET    | /sessions/:id/feedback / POST 재생성                           | RAG 피드백                             |
+| POST   | /kb/reindex                                                    | KB 재임베딩                            |
+| POST   | /ask                                                           | 자연어 질의(RAG+SQL 라우팅)            |
 
 ## 7. MVP 범위
 
