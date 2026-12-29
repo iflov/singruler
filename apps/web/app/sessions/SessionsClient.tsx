@@ -40,7 +40,10 @@ const METRIC_ROWS: Array<{
   { key: 'durationS', label: '분석 길이', unit: 's' },
   { key: 'voicedFrameCount', label: 'Voiced frames' },
 ];
-const FEEDBACK_TIMEOUT_MS = 120_000;
+const FEEDBACK_SLOW_MS = 2 * 60_000;
+// The RAG worker retries a failed job every 5 minutes and gives up after about 15.
+// The API does not report that failure, so waiting has to end on the client.
+const FEEDBACK_GIVE_UP_MS = 20 * 60_000;
 
 export function SessionsClient() {
   const router = useRouter();
@@ -54,6 +57,7 @@ export function SessionsClient() {
   const [queuedFeedback, setQueuedFeedback] = useState<{
     requestedAt: number;
     sessionId: string;
+    slow: boolean;
   } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [queueingFeedback, setQueueingFeedback] = useState(false);
@@ -87,8 +91,14 @@ export function SessionsClient() {
     enabled: selected?.status === 'analyzed',
     queryFn: () => getFeedback(selected?.id ?? ''),
     queryKey: ['feedback', selected?.id],
-    refetchInterval: (query) =>
-      selected?.id === queuedFeedback?.sessionId && query.state.data === null ? 2_000 : false,
+    refetchInterval: (query) => {
+      if (selected?.id !== queuedFeedback?.sessionId || query.state.data !== null) {
+        return false;
+      }
+      return queuedFeedback?.slow ? 15_000 : 2_000;
+    },
+    // Otherwise a hidden tab stops checking but still reaches the give-up timer.
+    refetchIntervalInBackground: true,
   });
 
   useEffect(() => {
@@ -104,12 +114,17 @@ export function SessionsClient() {
       return;
     }
 
-    const remaining = Math.max(0, FEEDBACK_TIMEOUT_MS - (Date.now() - queuedFeedback.requestedAt));
+    const deadline = queuedFeedback.slow ? FEEDBACK_GIVE_UP_MS : FEEDBACK_SLOW_MS;
+    const remaining = Math.max(0, deadline - (Date.now() - queuedFeedback.requestedAt));
     // Both setters run from the timer callback rather than from inside a state
     // updater: updaters must stay pure, and StrictMode invokes them twice.
     const timer = window.setTimeout(() => {
+      if (!queuedFeedback.slow) {
+        setQueuedFeedback({ ...queuedFeedback, slow: true });
+        return;
+      }
       if (selected?.id === queuedFeedback.sessionId) {
-        setFeedbackError('피드백 생성 시간이 초과되었습니다. 다시 요청해 주세요.');
+        setFeedbackError('피드백이 만들어지지 않아 확인을 멈췄습니다. 다시 요청해 주세요.');
       }
       setQueuedFeedback(null);
     }, remaining);
@@ -181,7 +196,7 @@ export function SessionsClient() {
       const force = feedbackQuery.data !== undefined && feedbackQuery.data !== null;
       await enqueueFeedback(selected.id, force);
       queryClient.setQueryData<FeedbackResponse | null>(['feedback', selected.id], null);
-      setQueuedFeedback({ requestedAt: Date.now(), sessionId: selected.id });
+      setQueuedFeedback({ requestedAt: Date.now(), sessionId: selected.id, slow: false });
       await queryClient.invalidateQueries({ queryKey: ['feedback', selected.id] });
     } catch (error) {
       setFeedbackError(error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
@@ -268,6 +283,7 @@ export function SessionsClient() {
               feedbackQueued={
                 selected.id === queuedFeedback?.sessionId && feedbackQuery.data === null
               }
+              feedbackSlow={queuedFeedback?.slow ?? false}
               onFeedbackRequest={() => void handleFeedbackRequest()}
               queueingFeedback={queueingFeedback}
               session={selected}
@@ -283,6 +299,7 @@ function SessionDetail({
   feedback,
   feedbackError,
   feedbackQueued,
+  feedbackSlow,
   onFeedbackRequest,
   queueingFeedback,
   session,
@@ -290,6 +307,7 @@ function SessionDetail({
   feedback: FeedbackResponse | null | undefined;
   feedbackError: string | null;
   feedbackQueued: boolean;
+  feedbackSlow: boolean;
   onFeedbackRequest: () => void;
   queueingFeedback: boolean;
   session: SessionResponse;
@@ -358,9 +376,11 @@ function SessionDetail({
           {feedbackError !== null ? <p className="error">{feedbackError}</p> : null}
           {feedback === undefined || feedback === null ? (
             <p className="muted">
-              {feedbackQueued
-                ? 'RAG 워커가 근거를 검색하고 있습니다.'
-                : '아직 생성된 피드백이 없습니다.'}
+              {!feedbackQueued
+                ? '아직 생성된 피드백이 없습니다.'
+                : feedbackSlow
+                  ? '아직 처리 중입니다. 완료되면 자동으로 표시되니 다시 요청하지 않아도 됩니다.'
+                  : 'RAG 워커가 근거를 검색하고 있습니다.'}
             </p>
           ) : (
             <FeedbackCard feedback={feedback} />

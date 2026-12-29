@@ -115,7 +115,7 @@ describe('SessionsClient', () => {
     expect(screen.getByText('조용한 어택으로 시작하세요.')).toBeVisible();
   });
 
-  it('restores feedback retry after a worker timeout', async () => {
+  async function requestFeedbackWithFakeTimers() {
     mocks.getFeedback.mockResolvedValue(null);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -125,17 +125,47 @@ describe('SessionsClient', () => {
     );
     const button = await screen.findByRole('button', { name: '피드백 생성' });
     vi.useFakeTimers();
-
     fireEvent.click(button);
-    await act(async () => Promise.resolve());
+    await advance(0);
     expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', false);
-    await act(() => {
-      vi.advanceTimersByTime(120_000);
-      return Promise.resolve();
-    });
+  }
 
-    expect(screen.getByText(/생성 시간이 초과/)).toBeVisible();
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  it('keeps checking slowly instead of asking for a retry after two minutes', async () => {
+    await requestFeedbackWithFakeTimers();
+    await advance(120_000);
+
+    expect(screen.getByText(/아직 처리 중입니다/)).toBeVisible();
+    // A second request would only queue the same job again.
+    expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+
+    const callsBefore = mocks.getFeedback.mock.calls.length;
+    await advance(60_000);
+    expect(mocks.getFeedback.mock.calls.length - callsBefore).toBe(4);
+
+    mocks.getFeedback.mockResolvedValue(feedback);
+    await advance(16_000);
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+  });
+
+  it('offers a new request once the worker must have given up', async () => {
+    await requestFeedbackWithFakeTimers();
+    await advance(19 * 60_000);
+    expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+
+    await advance(60_000);
+    expect(screen.getByText(/확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+
+    const callsAfter = mocks.getFeedback.mock.calls.length;
+    await advance(60_000);
+    expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
   });
 
   it('forces regeneration when the session already has grounded feedback', async () => {
