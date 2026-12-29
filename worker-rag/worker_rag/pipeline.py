@@ -87,10 +87,13 @@ def generate_feedback(
     flags_hash = hash_flags(flags)
 
     if not flags:
-        return resolved_store.store_no_evidence(
+        return resolved_store.replace_feedback(
             session_id,
+            body="이번 분석 기준에서 표시할 약점이 없습니다.",
+            chunk_ids=[],
             flags_hash=flags_hash,
             model=config.generation_model,
+            status="no_evidence",
         )
 
     if not force:

@@ -125,8 +125,10 @@ def test_incomplete_index_does_not_block_a_session_without_flags(force: bool) ->
     )
 
     assert result.status == "no_evidence"
+    assert result.body == "이번 분석 기준에서 표시할 약점이 없습니다."
+    assert result.cited_chunk_ids == []
+    assert store.feedback_body == result.body
     assert generation.calls == 0
-    assert store.no_evidence_count == 1
 
 
 def test_incomplete_index_does_not_block_reusing_stored_feedback() -> None:
