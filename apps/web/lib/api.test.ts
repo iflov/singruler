@@ -214,6 +214,33 @@ describe('apiFetch envelope handling', () => {
     });
   });
 
+  it.each([
+    ['ends the login when a refresh returns another user', 'u2', null, 1],
+    ['keeps the login when a refresh returns the same user', 'u1', 'rotated', 0],
+  ])('%s', async (_name, id, token, invalidated) => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
+    const onInvalidated = vi.fn();
+    setAuthInvalidationHandler(onInvalidated);
+    const refreshed = (accessToken: string, userId: string) =>
+      jsonResponse({ code: 200, data: { accessToken, user: { id: userId } }, message: 'ok' });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(refreshed('restored', 'u1'))
+      .mockResolvedValueOnce(jsonResponse({ code: 401, data: null, message: 'expired' }, 401))
+      .mockResolvedValueOnce(refreshed('rotated', id))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: 'done', message: 'ok' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await refreshAccessToken();
+
+    const result = await apiFetch('/v1/sessions', { method: 'POST' }).catch(
+      (error: Error) => error.message,
+    );
+    expect(result).toBe(token === null ? 'expired' : 'done');
+    expect(fetchMock).toHaveBeenCalledTimes(token === null ? 3 : 4);
+    expect(getAccessToken()).toBe(token);
+    expect(onInvalidated).toHaveBeenCalledTimes(invalidated);
+  });
+
   it('resends every request that got a 401 while one refresh was running', async () => {
     process.env.NEXT_PUBLIC_API_BASE_URL = 'https://api.example.com';
     setAccessToken('old');

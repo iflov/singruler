@@ -27,6 +27,8 @@ export class ApiError extends Error {
 }
 
 let accessToken: string | null = null;
+// Who the token belongs to, or null until a login or refresh names the user.
+let userId: string | null = null;
 // Goes up on every login and logout, but not when a token is refreshed. Work that
 // started under another number belongs to an earlier login and must not touch this one.
 let loginNumber = 0;
@@ -42,8 +44,9 @@ export function getLoginNumber(): number {
 }
 
 /** Starts another login. A refresh of the current login does not go through here. */
-export function setAccessToken(token: string | null): void {
+export function setAccessToken(token: string | null, tokenUserId: string | null = null): void {
   accessToken = token;
+  userId = tokenUserId;
   loginNumber += 1;
   // The new login must not wait for, or share, a refresh of the earlier one.
   refreshPromise = null;
@@ -118,7 +121,13 @@ async function performRefreshAccessToken(): Promise<AuthPayload> {
   if (loginNumber !== startedIn) {
     throw new Error('The login changed while the token was being refreshed');
   }
+  // The refresh cookie is shared by the whole browser, so a late reply or another tab
+  // can leave another account in it. Fail, so that the caller ends this login.
+  if (userId !== null && payload.user.id !== userId) {
+    throw new Error('The refresh cookie belongs to another user');
+  }
   accessToken = payload.accessToken;
+  userId = payload.user.id;
   return payload;
 }
 

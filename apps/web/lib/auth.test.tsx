@@ -287,6 +287,24 @@ describe('AuthProvider overlapping logins', () => {
     expect(getAccessToken()).toBeNull();
   });
 
+  it('ends the login instead of writing to the account a late refresh left in the cookie', async () => {
+    await loginAs('second');
+    await reply('/v1/auth/refresh', account('first'));
+    replies = {};
+
+    const write = apiFetch('/v1/sessions', { method: 'POST' }).catch(
+      (error: Error) => error.message,
+    );
+    await reply('/v1/sessions', unauthorized);
+    delete replies['/v1/sessions'];
+    await reply('/v1/auth/refresh', account('first'));
+
+    expect(replies['/v1/sessions']).toBeUndefined();
+    expect(await write).toBe('expired');
+    expect(screen.getByTestId('email')).toHaveTextContent('unauthenticated');
+    expect(getAccessToken()).toBeNull();
+  });
+
   it('keeps a login made before an earlier logout finished', async () => {
     await reply('/v1/auth/refresh', account('first'));
     expect(screen.getByTestId('email')).toHaveTextContent('first@example.com');

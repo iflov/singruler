@@ -85,7 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
         { retryOnUnauthorized: false },
       );
-      setAccessToken(payload.accessToken);
+      setAccessToken(payload.accessToken, payload.user.id);
       showLogin(payload.user);
     },
     [showLogin],
