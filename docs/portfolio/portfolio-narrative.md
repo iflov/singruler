@@ -11,7 +11,7 @@
 - Signed URL로 브라우저가 오디오를 GCS에 직접 업로드한다.
 - NestJS API는 인증·소유권·세션 상태와 Redis Streams 작업 제출을 담당한다.
 - Python `worker-audio`는 pYIN 지표와 `weakness_flags`를 저장한다.
-- `worker-rag`는 vector + `pg_trgm` 후보를 RRF로 합치고, cosine 기준(bge-m3 `0.53`)을 넘을 때만 생성한다.
+- `worker-rag`는 vector + `pg_trgm` 후보를 RRF로 합치고, 최고 cosine이 기준(bge-m3 `0.53`) 이상일 때만 생성한다.
 - 생성 citation은 검색된 chunk id와 교집합일 때만 저장한다. 근거가 약하거나 citation이 무효면 `no_evidence`다.
 - 웹은 회원가입, 업로드, polling, 전체 지표·약점, feedback/citation, 세션 추세를 한 흐름으로 보여준다.
 

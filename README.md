@@ -126,7 +126,7 @@ GKE 클러스터, Artifact Registry, GSA/Workload Identity, GCS buckets와 load 
 ## 남은 위험
 
 - 로컬 모델의 평가 입력이 적습니다(생성 18건, 검색 24건, KB 문서 4개). 결과와 한계는 [ADR-008](docs/adr/ADR-008-llm-embedding.md)에 있습니다. 응답 시간 p50/p95는 아직 측정하지 않았습니다.
-- 피드백은 Ollama가 켜져 있을 때만 생성됩니다. 꺼져 있으면 잡이 재시도되고 한도를 넘으면 DLQ로 갑니다.
+- 로컬 모델을 쓰면 피드백은 Ollama가 켜져 있을 때만 생성됩니다. 꺼져 있으면 잡이 재시도되고 한도를 넘으면 DLQ로 갑니다.
 - OpenAI/Vertex 실제 호출은 검증하지 않았습니다. 2026-07-13 공개 E2E의 `gemini-2.5-flash` 모델 필드는 fake provider 구성값이며 실제 Gemini 호출 증거가 아닙니다.
 - Google OAuth callback은 공개 환경에서 아직 검증하지 않았습니다.
 - worker-rag는 로그·DLQ·queue gauge가 있으나 전용 처리시간 Prometheus metric은 아직 없습니다.
