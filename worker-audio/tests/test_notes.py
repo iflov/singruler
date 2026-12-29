@@ -34,9 +34,9 @@ def melody(semitones: list[int], note_s: float, slide_s: float = 0.08) -> np.nda
     return np.concatenate(notes)
 
 
-def sing(cents: np.ndarray, base_hz: float = 220.0) -> AudioMetrics:
+def sing(cents: np.ndarray, base_hz: float = 220.0, harmonics: int = 7) -> AudioMetrics:
     phase = 2 * np.pi * np.cumsum(base_hz * 2 ** (cents / 1200)) / SAMPLE_RATE
-    voice = 0.3 * sum(np.sin(harmonic * phase) / harmonic for harmonic in range(1, 8))
+    voice = 0.3 * sum(np.sin(k * phase) / k for k in range(1, harmonics + 1))
     buffer = io.BytesIO()
     sf.write(buffer, voice, SAMPLE_RATE, format="WAV", subtype="PCM_16")
     return analyze_audio_bytes(buffer.getvalue())
@@ -102,6 +102,23 @@ def test_legato_melody_is_measured_note_by_note(semitones: list[int], note_s: fl
 
     assert metrics.longest_sustain_s is not None
     assert note_s * 0.7 <= metrics.longest_sustain_s <= note_s * 1.3
+    assert "unstable_pitch" not in tags(metrics)
+
+
+@pytest.mark.parametrize("harmonics", [1, 7], ids=["sine", "voice"])
+@pytest.mark.parametrize("slide_s", [0.06, 0.08, 0.1])
+@pytest.mark.parametrize(
+    "semitones",
+    [[0, 2, 4, 2, 0, 2, 4, 2, 0], [0, 2, 4, 5, 7, 9, 11, 12]],
+    ids=["up_and_down", "major_scale"],
+)
+def test_short_legato_notes_do_not_merge(
+    semitones: list[int], slide_s: float, harmonics: int
+) -> None:
+    metrics = sing(melody(semitones, 0.35, slide_s), harmonics=harmonics)
+
+    assert metrics.longest_sustain_s is not None
+    assert 0.245 <= metrics.longest_sustain_s <= 0.455
     assert "unstable_pitch" not in tags(metrics)
 
 

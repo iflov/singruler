@@ -24,14 +24,16 @@ MAX_FRAME_STEP_CENTS = 200.0
 # 1 Hz swing takes about 0.3 s for the same part of its move.
 NOTE_CHANGE_CENTS = 60.0
 NOTE_CHANGE_S = 0.24
-# A melody rests on its notes on the way up or down. A glide does not.
-FLAT_CENTS_PER_S = 150.0
+# A melody slows down on each note on the way up or down. A glide or a swing does not.
+# Smoothing leaves no level part in a note of 0.35 s, so compare with the speed around it.
+SLOWDOWN_RATIO = 0.6
+# Below this speed, differences are noise in the pitch track.
+SPEED_FLOOR_CENTS_PER_S = 100.0
 # Notes shorter than this do not show whether the pitch is held.
 MIN_JUDGED_NOTE_S = 0.5
 # A held note may move this far in total, about a semitone each way.
 HELD_BAND_CENTS = 220.0
 
-_MIN_FLAT_FRAMES = 3
 _NOTE_EDGE_FRAMES = 3
 
 
@@ -110,33 +112,34 @@ def _note_changes(cents: np.ndarray, hop_s: float) -> list[int]:
 
 
 def _resting_points(cents: np.ndarray, hop_s: float) -> list[int]:
-    """Both ends, the turning points, and the middle of each level part between them."""
-    turns = _turning_points(cents)
+    """Both ends, the turning points, and each place between them where the move slows down."""
+    turns = _turning_points(cents, NOTE_CHANGE_CENTS)
     if len(cents) < 2:
         return turns
-    level = np.abs(np.gradient(_smooth(cents, 3))) / hop_s < FLAT_CENTS_PER_S
+    speed = np.log(np.abs(np.gradient(_smooth(cents, 3))) / hop_s + SPEED_FLOOR_CENTS_PER_S)
+    drop = -np.log(SLOWDOWN_RATIO)
     points = set(turns)
     for start, end in zip(turns, turns[1:]):
-        changes = np.flatnonzero(np.diff(np.concatenate([[0], level[start : end + 1], [0]])))
-        for first, stop in zip(changes[::2], changes[1::2]):
-            touches_turn = first == 0 or stop == end - start + 1
-            if stop - first >= _MIN_FLAT_FRAMES and not touches_turn:
-                points.add(start + int(first + stop) // 2)
+        part = speed[start : end + 1]
+        extremes = _turning_points(part, drop)
+        for before, middle, after in zip(extremes, extremes[1:], extremes[2:]):
+            if min(part[before], part[after]) - part[middle] >= drop:
+                points.add(start + middle)
     return sorted(points)
 
 
-def _turning_points(cents: np.ndarray) -> list[int]:
-    """Peaks and valleys at least NOTE_CHANGE_CENTS apart, with both ends."""
+def _turning_points(values: np.ndarray, min_change: float) -> list[int]:
+    """Peaks and valleys at least min_change apart, with both ends."""
     points = [0]
     high = low = 0
     direction = 0
-    for index in range(1, len(cents)):
-        if cents[index] > cents[high]:
+    for index in range(1, len(values)):
+        if values[index] > values[high]:
             high = index
-        if cents[index] < cents[low]:
+        if values[index] < values[low]:
             low = index
-        fell = cents[high] - cents[index] >= NOTE_CHANGE_CENTS
-        rose = cents[index] - cents[low] >= NOTE_CHANGE_CENTS
+        fell = values[high] - values[index] >= min_change
+        rose = values[index] - values[low] >= min_change
         if fell and direction >= 0:
             points.append(high)
             direction, high, low = -1, index, index
@@ -145,7 +148,7 @@ def _turning_points(cents: np.ndarray) -> list[int]:
             direction, high, low = 1, index, index
     if direction != 0:
         points.append(high if direction > 0 else low)
-    points.append(len(cents) - 1)
+    points.append(len(values) - 1)
     return sorted(set(points))
 
 
