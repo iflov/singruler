@@ -1,5 +1,9 @@
 # ArgoCD GitOps Follow-up
 
+> Not in use since 2026-12-29: the project runs locally with Docker Compose
+> ([ADR-001](../../docs/adr/ADR-001-deployment-orchestration.md)). Kept for a
+> possible redeployment.
+
 This directory holds the optional Week4 GitOps handoff manifests. Apply them
 only after the base `infra/k8s` resources exist and the current live resources
 match Git.

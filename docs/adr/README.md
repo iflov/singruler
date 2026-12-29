@@ -11,7 +11,7 @@ vocal-log의 모든 핵심 기술 결정을 기록한다. 각 ADR은 **컨텍스
 
 | #                                            | 결정                | 선택                                                                      | 상태                      |
 | -------------------------------------------- | ------------------- | ------------------------------------------------------------------------- | ------------------------- |
-| [001](./ADR-001-deployment-orchestration.md) | 배포·오케스트레이션 | GKE Standard + 단계적 노드풀(단일→Spot 분리) + 로컬 kind                  | Accepted                  |
+| [001](./ADR-001-deployment-orchestration.md) | 배포·오케스트레이션 | 로컬 Docker Compose로 실행 (GKE Standard는 다시 배포할 때의 설계)         | Accepted, 2026-12-29 개정 |
 | [002](./ADR-002-api-gateway.md)              | API 게이트웨이      | NestJS (Fastify 어댑터 여지)                                              | Accepted                  |
 | [003](./ADR-003-job-queue.md)                | 잡 큐 / Node↔Python | Redis Streams (RabbitMQ 비채택)                                           | Accepted                  |
 | [004](./ADR-004-audio-pitch-extraction.md)   | 오디오 피치 추출    | librosa pYIN (CREPE 교체 트리거 명시)                                     | Accepted                  |
@@ -30,6 +30,8 @@ vocal-log의 모든 핵심 기술 결정을 기록한다. 각 ADR은 **컨텍스
 - **ADR-005**: self-host Postgres → Cloud SQL (운영 부담 커지면, dump→import)
 
 ## 단계적 진화가 걸린 결정 (1차 → 2차)
+
+GKE에 다시 배포할 때만 해당한다. 지금은 로컬에서 실행한다(ADR-001 2026-12-29 개정).
 
 - **ADR-001**: 단일 노드 풀 → Spot worker 풀 분리(taint/toleration)
 - **ADR-010**: kubectl apply → ArgoCD GitOps

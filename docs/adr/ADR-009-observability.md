@@ -2,6 +2,7 @@
 
 - **상태**: Accepted
 - **결정일**: 2026-06-25
+- **현재 실행 환경**: 2026-12-29부터 로컬 Docker Compose(Prometheus·Grafana·Loki도 컨테이너). 이 문서의 GKE·GCP 내용은 배포할 때의 설계다. [ADR-001 개정](ADR-001-deployment-orchestration.md) 참고
 - **관련 결정**: ADR-001(HPA/autoscaler — 메트릭이 대시보드 핵심), ADR-002(NestJS — barebones 스캐폴드 기반)
 
 ## 컨텍스트
@@ -15,19 +16,23 @@
 **메트릭·로그 모두 Grafana 스택으로 self-host. 트레이싱은 보류(OTel 여지만).**
 
 ### 1) 메트릭 = Prometheus + Grafana (self-host)
+
 - barebones가 `prom-client`로 노출(`/v1/system/metrics`, prefix `app_`). Prometheus가 scrape, Grafana로 시각화.
 - 볼 것: HPA가 의존하는 큐 길이·CPU, Spot 워커 스케일링, 분석 잡 처리량/실패율, API 응답시간(`app_http_request_duration_seconds`).
 
 ### 2) 로그 = Loki (self-host, Grafana 통합)
+
 - barebones의 `pino` 구조화 로그를 **`pino-loki`로 Loki에 전송**, Grafana에서 조회.
 - 근거: 이미 연동돼 있어 채택 비용 0 + **Grafana 한 곳에서 메트릭+로그 통합** + 벤더 중립(GCP 비종속) + self-host DB·Prometheus와 "직접 운영" 일관성 + LGTM 스택 경험이라는 강한 시그널.
 - 비용 관리: Loki 로그 저장 백엔드를 **GCS로** 빼서 저렴하게. 보존 기간 정책 설정.
 
 ### 3) 트레이싱 = 보류 (OpenTelemetry 여지만)
+
 - API→큐→워커→DB 분산 트레이싱은 MVP 제외. 처음부터 다 넣으면 학습량 과다.
 - 코드에 OTel 계측 지점만 열어두고, 안정화 후 추가.
 
 ## dev/prod 구성
+
 - **로컬(barebones)**: docker-compose로 Prometheus/Grafana/Loki 스택 그대로 사용(이미 구성됨).
 - **prod(GKE)**: Prometheus/Grafana/Loki를 클러스터에 배포. 로컬과 동일 구성으로 dev/prod parity 유지(ADR-001).
 

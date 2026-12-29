@@ -4,7 +4,7 @@
 
 ## 0. 한 줄 요약
 
-코인노래방 녹음을 업로드하면 객관 지표를 시계열로 분석하고, 발성 KB(RAG) 근거로 세션별 피드백을 생성하는 **멀티유저 공개 서비스**. GKE 위에서 운영.
+코인노래방 녹음을 업로드하면 객관 지표를 시계열로 분석하고, 발성 KB(RAG) 근거로 세션별 피드백을 생성하는 **멀티유저 서비스**. 지금은 공개 환경 없이 로컬 Docker Compose로 실행한다([ADR-001 개정](./adr/ADR-001-deployment-orchestration.md)).
 
 ## 1. 제품 결정
 
@@ -16,13 +16,13 @@
 
 **오디오 = "무슨 일이 일어났는가"(지표)** → **RAG = "그래서 뭘 해야 하는가"(근거 해석)**. 객관 지표 + 주관 저널 융합이 유니크 포인트.
 
-### 1-3. 멀티유저 공개 서비스
+### 1-3. 멀티유저 서비스
 
-실 URL 배포. 사용자별 데이터 격리(인증), 오디오 수명주기 관리, rate limit, 관측성, 운영 자동화가 모두 실제로 필요 → 인프라 선택이 과설계가 아니라 정당화됨.
+여러 사용자가 쓰는 공개 서비스를 기준으로 설계했고 2026-07-13에 공개 환경에서 검증했다. 지금은 로컬에서만 실행하지만 이 기준은 유지한다. 사용자별 데이터 격리(인증), 오디오 수명주기 관리, rate limit, 관측성, 운영 자동화가 모두 실제로 필요 → 인프라 선택이 과설계가 아니라 정당화됨.
 
 ## 2. 아키텍처 (요약)
 
-`Next 정적 SPA(GCS)` → `NestJS API(GKE)` → `Redis Streams` → `Python 워커(Spot)` → `Postgres+pgvector` → `RAG 워커(로컬 Ollama: bge-m3 임베딩 + Gemma 4 생성)`. 오디오는 GCS(Signed URL). 관측성 Prometheus/Grafana/Loki. 상세는 ARCHITECTURE.md.
+`Next 정적 SPA` → `NestJS API` → `Redis Streams` → `Python 워커` → `Postgres+pgvector` → `RAG 워커(로컬 Ollama: bge-m3 임베딩 + Gemma 4 생성)`. 오디오는 Signed URL로 올리며 로컬에서는 fake-gcs-server가 GCS를 대신한다. 관측성 Prometheus/Grafana/Loki. 모두 로컬 Docker Compose로 실행하고 웹만 `yarn dev`로 띄운다. 상세는 ARCHITECTURE.md.
 
 ## 3. 오디오 지표 (세션 단위 집계, 시계열)
 
@@ -86,7 +86,7 @@ feedback_citations(feedback_id FK, chunk_id FK)
 
 ## 7. MVP 범위
 
-**포함**: 인증 → 업로드(Signed URL) → 지표 → 추세 차트 → 약점 → RAG 피드백 → 배포(GKE). 관측성·CI/CD·IaC 기본.
-**제외(나중)**: S3 다중화, 비브라토 정밀, 트레이싱, ArgoCD(2차), Spot 풀(2차), 자연어 Q&A 고도화.
+**포함**: 인증 → 업로드(Signed URL) → 지표 → 추세 차트 → 약점 → RAG 피드백, 로컬 Compose 실행. 관측성·CI 기본.
+**제외(나중)**: S3 다중화, 비브라토 정밀, 트레이싱, 공개 배포(GKE·ArgoCD·Spot 풀), 자연어 Q&A 고도화.
 
 > 일관 원칙: "오디오 분석 + RAG가 따로 노는 두 데모"처럼 보이지 않게, **지표→약점→근거 피드백** 한 줄 서사를 항상 우선.
