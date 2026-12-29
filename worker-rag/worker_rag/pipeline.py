@@ -28,6 +28,10 @@ Rules:
 SAFETY_NOTE = "목이 아프거나 쉰 느낌, 어지러움이 있으면 바로 멈추고 쉬세요."
 
 
+class KbIndexIncompleteError(RuntimeError):
+    """Some KB chunks have no vector of the current embedding model."""
+
+
 class FeedbackStore(CandidateStore, Protocol):
     def assert_session_owned(self, session_id: str, user_id: str) -> None:
         """Raise when the queued user does not own the session."""
@@ -41,6 +45,9 @@ class FeedbackStore(CandidateStore, Protocol):
         flags_hash: str,
     ) -> FeedbackResult | None:
         """Return cached grounded feedback for identical flags."""
+
+    def count_chunks_missing_vector(self) -> int:
+        """Count KB chunks that search cannot see with the current embedding model."""
 
     def replace_feedback(
         self,
@@ -90,6 +97,14 @@ def generate_feedback(
         cached = resolved_store.find_cached_grounded_feedback(session_id, flags_hash)
         if cached is not None:
             return cached
+
+    # Storing a result replaces the previous feedback. While a reindex is pending,
+    # "nothing found" says nothing about the KB, so fail and let the job retry.
+    missing = resolved_store.count_chunks_missing_vector()
+    if missing:
+        raise KbIndexIncompleteError(
+            f"{missing} KB chunks have no {config.embedding_model!r} vector; reindex the KB"
+        )
 
     query_text = build_query_text(flags)
     resolved_embedding = embedding_port or build_embedding_port(config)

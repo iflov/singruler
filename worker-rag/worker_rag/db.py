@@ -114,6 +114,18 @@ class PostgresRagStore:
             status=str(row["status"]),
         )
 
+    def count_chunks_missing_vector(self) -> int:
+        with psycopg.connect(self.config.pg_dsn, row_factory=dict_row) as conn:
+            row = conn.execute(
+                """
+                SELECT count(*) AS missing
+                FROM kb_chunks
+                WHERE embedding IS NULL OR embedding_model <> %s
+                """,
+                (self.config.embedding_model,),
+            ).fetchone()
+        return int(row["missing"]) if row is not None else 0
+
     def vector_candidates(self, embedding: list[float], limit: int) -> list[ScoredChunk]:
         vector = _vector_literal(embedding)
         with psycopg.connect(self.config.pg_dsn, row_factory=dict_row) as conn:
@@ -289,6 +301,7 @@ class PostgresRagStore:
                 # chunk id. Invalidate grounded feedback citing chunks whose content
                 # changed, so it never rests on rewritten evidence. A chunk that is
                 # only re-embedded for a new model keeps its text and its feedback.
+                # Compare the text: reverting the resize migration blanks the hashes.
                 if chunks:
                     conn.execute(
                         """
@@ -297,14 +310,14 @@ class PostgresRagStore:
                           SELECT fc.feedback_id
                           FROM feedback_citations fc
                           JOIN kb_chunks kc ON kc.id = fc.chunk_id
-                          JOIN unnest(%s::int[], %s::text[]) AS incoming(chunk_index, content_hash)
+                          JOIN unnest(%s::int[], %s::text[]) AS incoming(chunk_index, content)
                             ON incoming.chunk_index = kc.chunk_index
-                          WHERE kc.doc_id = %s AND kc.content_hash <> incoming.content_hash
+                          WHERE kc.doc_id = %s AND kc.content <> incoming.content
                         )
                         """,
                         (
                             [chunk.chunk_index for chunk in chunks],
-                            [chunk.content_hash for chunk in chunks],
+                            [chunk.content for chunk in chunks],
                             doc_id,
                         ),
                     )

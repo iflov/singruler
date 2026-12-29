@@ -6,7 +6,12 @@ from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
 from worker_rag.embedding import FakeEmbedding
 from worker_rag.generation import FakeGeneration
 from worker_rag.models import Chunk, FeedbackResult, JobOwnershipError, ScoredChunk, WeaknessFlag
-from worker_rag.pipeline import SAFETY_NOTE, generate_feedback, hash_flags
+from worker_rag.pipeline import (
+    SAFETY_NOTE,
+    KbIndexIncompleteError,
+    generate_feedback,
+    hash_flags,
+)
 
 
 def config() -> WorkerConfig:
@@ -74,6 +79,46 @@ def test_similarity_gate_skips_generation_and_stores_no_evidence() -> None:
     assert result.cited_chunk_ids == []
     assert generation.calls == 0
     assert store.no_evidence_count == 1
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_incomplete_index_raises_and_leaves_stored_feedback_alone(force: bool) -> None:
+    # One chunk is searchable, another still waits for a vector of this model.
+    store = MemoryFeedbackStore(
+        vector_candidates=[candidate("chunk-a", vector_similarity=0.9)],
+        trgm_candidates=[],
+    )
+    store.chunks_missing_vector = 1
+    generation = FakeGeneration()
+
+    with pytest.raises(KbIndexIncompleteError):
+        generate_feedback(
+            config(),
+            "session-id",
+            embedding_port=FakeEmbedding(),
+            force=force,
+            generation_port=generation,
+            store=store,
+            user_id="user-id",
+        )
+
+    assert generation.calls == 0
+    assert store.replace_count == 0
+
+
+def test_empty_kb_is_no_evidence_not_an_error() -> None:
+    store = MemoryFeedbackStore(vector_candidates=[], trgm_candidates=[])
+
+    result = generate_feedback(
+        config(),
+        "session-id",
+        embedding_port=FakeEmbedding(),
+        generation_port=FakeGeneration(),
+        store=store,
+        user_id="user-id",
+    )
+
+    assert result.status == "no_evidence"
 
 
 def test_non_finite_similarity_falls_to_no_evidence_instead_of_passing_the_gate() -> None:
@@ -245,6 +290,7 @@ class MemoryFeedbackStore:
         self._vector_candidates = vector_candidates
         self._trgm_candidates = trgm_candidates
         self.cached: FeedbackResult | None = None
+        self.chunks_missing_vector = 0
         self.feedback_body: str | None = None
         self.no_evidence_count = 0
         self.read_count = 0
@@ -269,6 +315,9 @@ class MemoryFeedbackStore:
         if self.cached is not None and self.cached.flags_hash == flags_hash:
             return self.cached
         return None
+
+    def count_chunks_missing_vector(self) -> int:
+        return self.chunks_missing_vector
 
     def vector_candidates(self, embedding: list[float], limit: int) -> list[ScoredChunk]:
         assert len(embedding) == EMBEDDING_DIM

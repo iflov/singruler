@@ -133,6 +133,16 @@ API는 `MAXLEN`과 `STREAM_MAXLEN` 없이 XADD한다. 적체가 예전 길이 �
    kubectl -n vocal-log rollout status deployment/worker-rag --timeout=180s
    ```
 
+   `worker-rag`를 `ResizeKbEmbedding1782378800000` 이전 이미지로 되돌릴 때는 이미지보다
+   DB를 먼저 되돌린다. 이미지만 바꾸면 옛 워커가 현재 벡터를 찾지 못해 잡이 실패하거나
+   과거 피드백을 "근거 없음"으로 덮고, 문서 해시가 같아 재색인도 건너뛴다.
+   1. `worker-rag`를 0개로 줄이고 DB를 백업한다.
+   2. 새 checkout에서 `yarn migration:revert`를 한 번 실행한다. 가장 최근 마이그레이션
+      하나를 되돌리므로, 그것이 `ResizeKbEmbedding1782378800000`인지 먼저 확인한다.
+   3. 옛 이미지로 KB를 재색인한다. 이때 다시 쓴 조각을 인용한 과거 피드백은 지워진다.
+      필요하면 1의 백업에서 복원한다.
+   4. 재색인이 끝난 뒤 옛 `worker-rag`를 다시 띄운다.
+
    새 API + 옛 워커는 길이 제한도 본문 삭제도 없어 스트림이 계속 커지는 임시
    상태다. 새 워커 복귀 후 정리 절차를 다시 실행한다.
    옛 API 복귀는 모든 미처리·pending 잡을 소진하고 길이가 다시 한도에 닿지 않는

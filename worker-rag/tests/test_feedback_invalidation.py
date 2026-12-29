@@ -235,6 +235,51 @@ def test_reembedding_unchanged_content_keeps_chunk_id_and_citing_feedback(store:
         assert conn.execute("SELECT id FROM kb_chunks ORDER BY chunk_index").fetchall() == before
 
 
+def test_blanked_hash_with_the_same_text_keeps_citing_feedback(store: PostgresRagStore) -> None:
+    # Reverting the resize migration blanks every hash while the text stays.
+    with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:
+        feedback = _seed_grounded_feedback(
+            conn, source_path="blank.md", chunk_indexes=[0], cited_index=0
+        )
+        conn.execute("UPDATE kb_chunks SET content_hash = ''")
+        conn.commit()
+
+    store.refresh_document_chunks(
+        chunk_count=1,
+        chunks=[
+            ChunkWrite(
+                chunk_index=0,
+                content="c",
+                content_hash="ch0",
+                embedding=[1.0] + [0.0] * 1023,
+                embedding_model="bge-m3",
+            )
+        ],
+        content_hash="h",
+        source_path="blank.md",
+        title="blank",
+    )
+
+    assert _feedback_exists(feedback), "a blank hash is not a content change"
+
+
+def test_counts_chunks_without_a_vector_of_the_current_model(store: PostgresRagStore) -> None:
+    model = store.config.embedding_model
+    assert store.count_chunks_missing_vector() == 0, "an empty KB has nothing to wait for"
+
+    with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:
+        _seed_grounded_feedback(conn, source_path="n.md", chunk_indexes=[0, 1, 2], cited_index=0)
+        conn.execute("UPDATE kb_chunks SET embedding_model = %s WHERE chunk_index < 2", (model,))
+        conn.execute("UPDATE kb_chunks SET embedding = NULL WHERE chunk_index = 0")
+        conn.commit()
+    assert store.count_chunks_missing_vector() == 2, "no vector, and a vector of another model"
+
+    with psycopg.connect(SCRATCH_DSN) as conn:
+        conn.execute("UPDATE kb_chunks SET embedding = %s::vector, embedding_model = %s", (ZERO_VEC, model))
+        conn.commit()
+    assert store.count_chunks_missing_vector() == 0
+
+
 def test_vector_search_skips_chunks_without_a_vector(store: PostgresRagStore) -> None:
     model = store.config.embedding_model
     with psycopg.connect(SCRATCH_DSN, row_factory=psycopg.rows.dict_row) as conn:

@@ -40,14 +40,22 @@ fake 결과는 `fake-hash`와 `fake`라는 모델 이름으로 저장한다. pro
 ollama serve   # 이미 떠 있으면 생략
 ollama pull bge-m3
 ollama pull gemma4:26b-a4b-it-qat
+```
 
-WORKER_RAG_FAKE_PROVIDERS=false docker compose up -d --build worker-rag
-docker compose run --rm -e WORKER_RAG_FAKE_PROVIDERS=false worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
+저장소 루트의 `.env`에 아래 줄을 둔다. 명령 앞에만 붙이면 다음 `docker compose up` 때 fake로 돌아간다. 예전 `.env.example`에서 복사한 `EMBEDDING_MODEL`, `EMBEDDING_DIM`, `GENERATION_MODEL`, `SIMILARITY_THRESHOLD` 줄이 있으면 지금의 `.env.example` 값으로 바꾼다.
+
+```bash
+WORKER_RAG_FAKE_PROVIDERS=false
+```
+
+```bash
+docker compose up -d --build worker-rag
+docker compose run --rm worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
 ```
 
 컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있으면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다.
 
-DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 그 전까지 피드백은 "근거 없음"이 된다.
+DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 현재 임베딩 모델의 벡터가 없는 조각이 하나라도 있으면 새 피드백을 만들지 않고 잡을 실패로 둔다. 과거 피드백은 그대로 남고, 잡은 약 5분마다 재시도되다가 약 15분 뒤 `feedback:dlq`로 간다. 그 뒤에 재색인했다면 피드백을 다시 요청한다. 워커가 fake로 잘못 떠 있을 때도 같다.
 
 ## 외부 provider 실행
 
