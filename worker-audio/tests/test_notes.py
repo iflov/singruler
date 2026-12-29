@@ -1,0 +1,121 @@
+"""Held-note metrics on synthetic singing, through the real analyzer (ADR-004)."""
+from __future__ import annotations
+
+import io
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from worker_audio.processor import AudioMetrics, analyze_audio_bytes
+from worker_audio.rules import apply_rules
+
+SAMPLE_RATE = 16_000
+
+
+def seconds(duration_s: float) -> np.ndarray:
+    return np.arange(int(SAMPLE_RATE * duration_s)) / SAMPLE_RATE
+
+
+def wave(rate_hz: float, extent_cents: float, duration_s: float) -> np.ndarray:
+    return extent_cents * np.sin(2 * np.pi * rate_hz * seconds(duration_s))
+
+
+def melody(semitones: list[int], note_s: float, slide_s: float = 0.08) -> np.ndarray:
+    """Legato notes: each one slides from the previous pitch, with no gap between them."""
+    slide = int(SAMPLE_RATE * slide_s)
+    notes = []
+    previous = semitones[0]
+    for semitone in semitones:
+        note = np.full(int(SAMPLE_RATE * note_s), semitone * 100.0)
+        note[:slide] = np.linspace(previous * 100.0, semitone * 100.0, slide)
+        notes.append(note)
+        previous = semitone
+    return np.concatenate(notes)
+
+
+def sing(cents: np.ndarray, base_hz: float = 220.0) -> AudioMetrics:
+    phase = 2 * np.pi * np.cumsum(base_hz * 2 ** (cents / 1200)) / SAMPLE_RATE
+    voice = 0.3 * sum(np.sin(harmonic * phase) / harmonic for harmonic in range(1, 8))
+    buffer = io.BytesIO()
+    sf.write(buffer, voice, SAMPLE_RATE, format="WAV", subtype="PCM_16")
+    return analyze_audio_bytes(buffer.getvalue())
+
+
+def tags(metrics: AudioMetrics) -> set[str]:
+    return {flag.tag for flag in apply_rules(metrics)}
+
+
+@pytest.mark.parametrize(
+    "cents",
+    [
+        wave(1.0, 100.0, 5.0),
+        wave(0.5, 100.0, 6.0),
+        wave(1.0, 100.0, 5.0) + wave(6.0, 50.0, 5.0),
+    ],
+    ids=["1hz", "0.5hz", "1hz_with_vibrato"],
+)
+def test_slow_wobble_on_a_held_note_is_unstable(cents: np.ndarray) -> None:
+    metrics = sing(cents)
+
+    assert metrics.pitch_stability_cents is not None
+    assert 50.0 < metrics.pitch_stability_cents < 90.0
+    assert metrics.longest_sustain_s is not None
+    assert metrics.longest_sustain_s >= 3.5
+    assert "unstable_pitch" in tags(metrics)
+    assert "short_sustain" not in tags(metrics)
+
+
+@pytest.mark.parametrize("rate_hz", [5.0, 6.0, 7.0])
+@pytest.mark.parametrize("extent_cents", [50.0, 120.0])
+def test_regular_vibrato_is_a_stable_held_note(rate_hz: float, extent_cents: float) -> None:
+    metrics = sing(wave(rate_hz, extent_cents, 5.0))
+
+    assert metrics.pitch_stability_cents is not None
+    assert metrics.pitch_stability_cents <= 20.0
+    assert metrics.longest_sustain_s is not None
+    assert metrics.longest_sustain_s >= 4.5
+    assert "unstable_pitch" not in tags(metrics)
+
+
+@pytest.mark.parametrize("duration_s", [1.0, 3.0])
+def test_glide_is_neither_a_long_note_nor_unstable(duration_s: float) -> None:
+    metrics = sing(1200.0 * seconds(duration_s) / duration_s)
+
+    assert metrics.longest_sustain_s is not None
+    assert metrics.longest_sustain_s < 1.0
+    assert "unstable_pitch" not in tags(metrics)
+    assert "short_sustain" in tags(metrics)
+
+
+@pytest.mark.parametrize(
+    ("semitones", "note_s"),
+    [
+        ([0, 2, 4, 5, 7, 9, 11, 12], 0.5),
+        ([0, 1, 0, 1, 0, 1, 0, 1], 0.5),
+        ([0, 2, 4, 2, 0, 2, 4, 2, 0], 0.35),
+    ],
+    ids=["major_scale", "semitones", "up_and_down"],
+)
+def test_legato_melody_is_measured_note_by_note(semitones: list[int], note_s: float) -> None:
+    metrics = sing(melody(semitones, note_s))
+
+    assert metrics.longest_sustain_s is not None
+    assert note_s * 0.7 <= metrics.longest_sustain_s <= note_s * 1.3
+    assert "unstable_pitch" not in tags(metrics)
+
+
+def test_two_held_notes_with_vibrato_keep_their_own_length() -> None:
+    metrics = sing(melody([0, 0, 0, 0, 4, 4, 4, 4], 0.5) + wave(6.0, 50.0, 4.0))
+
+    assert metrics.pitch_stability_cents is not None
+    assert metrics.pitch_stability_cents <= 20.0
+    assert metrics.longest_sustain_s == pytest.approx(2.0, abs=0.2)
+
+
+def test_stability_is_unknown_without_a_note_long_enough_to_judge() -> None:
+    metrics = sing(melody([0, 4, 0, 4, 0, 4], 0.35))
+
+    assert metrics.pitch_stability_cents is None
+    assert metrics.longest_sustain_s is not None
+    assert "unstable_pitch" not in tags(metrics)

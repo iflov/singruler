@@ -8,6 +8,7 @@ import soundfile as sf
 
 from .config import ANALYZER_VERSION, MAX_AUDIO_DURATION_S, MIN_VOICED_FRAMES, WorkerConfig
 from .decoder import decode_audio_bytes
+from .notes import longest_held_frames, pitch_stability_cents, split_notes
 from .pitch import PitchExtractor, PyinPitchExtractor
 from .storage import download_object
 
@@ -137,19 +138,17 @@ def _summarize_pitch_metrics(
     *,
     max_duration_s: float | None = None,
 ) -> PitchMetricSummary:
+    if hop_s <= 0:
+        raise ValueError("hop_s must be positive")
     valid_voiced = _valid_voiced_mask(f0_hz, voiced_flag)
     voiced_frame_count = int(np.count_nonzero(valid_voiced))
     f0_min_hz, f0_max_hz = _robust_minmax(f0_hz, valid_voiced)
+    notes = split_notes(f0_hz, valid_voiced, hop_s)
     return PitchMetricSummary(
-        pitch_stability_cents=_pitch_stability_cents(f0_hz, valid_voiced),
+        pitch_stability_cents=pitch_stability_cents(notes, hop_s),
         f0_min_hz=f0_min_hz,
         f0_max_hz=f0_max_hz,
-        longest_sustain_s=_longest_sustain_s(
-            f0_hz,
-            valid_voiced,
-            hop_s,
-            max_duration_s=max_duration_s,
-        ),
+        longest_sustain_s=_longest_sustain_s(notes, hop_s, max_duration_s=max_duration_s),
         voiced_frame_count=voiced_frame_count,
     )
 
@@ -169,67 +168,17 @@ def _robust_minmax(f0_hz: np.ndarray, valid_voiced: np.ndarray) -> tuple[float |
     return float(np.nanpercentile(voiced_f0, 5)), float(np.nanpercentile(voiced_f0, 95))
 
 
-def _pitch_stability_cents(f0_hz: np.ndarray, valid_voiced: np.ndarray) -> float | None:
-    valid_delta, cents_delta = _voiced_adjacent_cents(f0_hz, valid_voiced)
-    stable_delta = valid_delta & (np.abs(cents_delta) <= 700.0)
-    values = cents_delta[stable_delta]
-    if values.size == 0:
-        return None
-    return float(np.nanstd(values))
-
-
 def _longest_sustain_s(
-    f0_hz: np.ndarray,
-    valid_voiced: np.ndarray,
+    notes: list[np.ndarray],
     hop_s: float,
     *,
     max_duration_s: float | None = None,
 ) -> float | None:
-    if hop_s <= 0:
-        raise ValueError("hop_s must be positive")
-    if int(np.count_nonzero(valid_voiced)) < MIN_VOICED_FRAMES:
+    frames = longest_held_frames(notes)
+    if frames < MIN_VOICED_FRAMES:
         return None
-
-    valid_delta, cents_delta = _voiced_adjacent_cents(f0_hz, valid_voiced)
-    continue_sustain = valid_delta & (np.abs(cents_delta) < 50.0)
-
-    longest_frames = 0
-    current_frames = 0
-    for frame_index, is_voiced in enumerate(valid_voiced):
-        if not is_voiced:
-            current_frames = 0
-        elif current_frames == 0:
-            current_frames = 1
-        elif bool(continue_sustain[frame_index - 1]):
-            current_frames += 1
-        else:
-            current_frames = 1
-        longest_frames = max(longest_frames, current_frames)
-
-    if longest_frames < MIN_VOICED_FRAMES:
-        return None
-
-    duration_s = float(longest_frames * hop_s)
-    if max_duration_s is not None:
-        duration_s = min(duration_s, max_duration_s)
-    return duration_s
-
-
-def _voiced_adjacent_cents(
-    f0_hz: np.ndarray,
-    valid_voiced: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    f0 = np.asarray(f0_hz, dtype=np.float64)
-    valid_delta = valid_voiced[1:] & valid_voiced[:-1]
-    cents_delta = np.full(max(len(f0) - 1, 0), np.nan, dtype=np.float64)
-    if cents_delta.size == 0:
-        return valid_delta, cents_delta
-
-    previous = f0[:-1]
-    current = f0[1:]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        cents_delta[valid_delta] = 1200.0 * np.log2(current[valid_delta] / previous[valid_delta])
-    return valid_delta, cents_delta
+    duration_s = float(frames * hop_s)
+    return duration_s if max_duration_s is None else min(duration_s, max_duration_s)
 
 
 def dynamic_range_st(f0_min_hz: float | None, f0_max_hz: float | None) -> float | None:

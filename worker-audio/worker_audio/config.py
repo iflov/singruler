@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 
-ANALYZER_VERSION = "pyin-1"
+ANALYZER_VERSION = "pyin-2"
 CANONICAL_SR = 16_000
 FRAME_MS = 128
 HOP_MS = 16

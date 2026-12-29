@@ -1,0 +1,175 @@
+"""Splits a pitch track into sung notes and measures how each one is held.
+
+Adjacent 16 ms frames differ by a few cents even when the pitch swings by a whole
+tone within a second, so frame-to-frame change cannot show a slow wobble. These
+metrics look at the shape of each note instead.
+
+ponytail: a slow swing and a short melody can have the same shape. Notes that change
+faster than about four per second without settling are read as one swinging note, and
+a 2-3 Hz swing is read as separate notes. The median over all notes limits the effect.
+"""
+from __future__ import annotations
+
+from collections import deque
+
+import numpy as np
+
+# Averages out one vibrato cycle at 5 Hz and above.
+SMOOTHING_S = 0.208
+# A gap this short is a tracking dropout or a consonant, not a new breath.
+MAX_GAP_S = 0.048
+# A larger step between neighbouring frames is a new note or an octave error.
+MAX_FRAME_STEP_CENTS = 200.0
+# A move from one note to the next: at least this far, and at most this long. A
+# 1 Hz swing takes about 0.3 s for the same part of its move.
+NOTE_CHANGE_CENTS = 60.0
+NOTE_CHANGE_S = 0.24
+# A melody rests on its notes on the way up or down. A glide does not.
+FLAT_CENTS_PER_S = 150.0
+# Notes shorter than this do not show whether the pitch is held.
+MIN_JUDGED_NOTE_S = 0.5
+# A held note may move this far in total, about a semitone each way.
+HELD_BAND_CENTS = 220.0
+
+_MIN_FLAT_FRAMES = 3
+_NOTE_EDGE_FRAMES = 3
+
+
+def split_notes(f0_hz: np.ndarray, voiced: np.ndarray, hop_s: float) -> list[np.ndarray]:
+    """Return the smoothed pitch of each note, in cents."""
+    window = max(1, round(SMOOTHING_S / hop_s))
+    notes: list[np.ndarray] = []
+    for run in _voiced_runs(f0_hz, voiced, hop_s):
+        edges = [0, *_note_changes(_smooth(run, window), hop_s), len(run)]
+        for index, (start, end) in enumerate(zip(edges, edges[1:])):
+            # Leave out the slide between two notes.
+            start += _NOTE_EDGE_FRAMES if index > 0 else 0
+            end -= _NOTE_EDGE_FRAMES if index < len(edges) - 2 else 0
+            if end > start:
+                notes.append(_smooth(run[start:end], window))
+    return notes
+
+
+def pitch_stability_cents(notes: list[np.ndarray], hop_s: float) -> float | None:
+    """Median wobble of the notes, weighted by length. None when no note is long enough.
+
+    The wobble of a note is the standard deviation around its own straight trend, so a
+    glide or a slowly sinking note does not count as wobble.
+    """
+    judged = [note for note in notes if len(note) * hop_s >= MIN_JUDGED_NOTE_S]
+    if not judged:
+        return None
+    wobble = np.asarray([_wobble_cents(note) for note in judged])
+    lengths = np.asarray([len(note) for note in judged])
+    order = np.argsort(wobble)
+    middle = np.searchsorted(np.cumsum(lengths[order]), lengths.sum() / 2)
+    return float(wobble[order][middle])
+
+
+def longest_held_frames(notes: list[np.ndarray]) -> int:
+    """Longest stretch of one note that stays inside HELD_BAND_CENTS."""
+    return max((_held_frames(note) for note in notes), default=0)
+
+
+def _voiced_runs(f0_hz: np.ndarray, voiced: np.ndarray, hop_s: float) -> list[np.ndarray]:
+    frames = np.flatnonzero(voiced)
+    if frames.size == 0:
+        return []
+    cents = 1200.0 * np.log2(np.asarray(f0_hz, dtype=np.float64)[frames])
+    new_run = (np.diff(frames) - 1 > round(MAX_GAP_S / hop_s)) | (
+        np.abs(np.diff(cents)) > MAX_FRAME_STEP_CENTS
+    )
+    breaks = np.flatnonzero(new_run) + 1
+    return [
+        np.interp(np.arange(at[0], at[-1] + 1), at, values)
+        for at, values in zip(np.split(frames, breaks), np.split(cents, breaks))
+    ]
+
+
+def _smooth(values: np.ndarray, window: int) -> np.ndarray:
+    """Centred moving average whose window shrinks evenly towards both ends."""
+    index = np.arange(len(values))
+    half = np.minimum(np.minimum(index, len(values) - 1 - index), window // 2)
+    total = np.concatenate([[0.0], np.cumsum(values)])
+    return (total[index + half + 1] - total[index - half]) / (2 * half + 1)
+
+
+def _note_changes(cents: np.ndarray, hop_s: float) -> list[int]:
+    """Frames in the middle of a quick move from one pitch to another."""
+    changes: list[int] = []
+    points = _resting_points(cents, hop_s)
+    for start, end in zip(points, points[1:]):
+        move = cents[end] - cents[start]
+        if abs(move) < NOTE_CHANGE_CENTS:
+            continue
+        progress = (cents[start : end + 1] - cents[start]) / move
+        frames = int(np.argmax(progress >= 0.9) - np.argmax(progress >= 0.1))
+        if frames * hop_s <= NOTE_CHANGE_S:
+            changes.append(start + int(np.argmax(progress >= 0.5)))
+    return changes
+
+
+def _resting_points(cents: np.ndarray, hop_s: float) -> list[int]:
+    """Both ends, the turning points, and the middle of each level part between them."""
+    turns = _turning_points(cents)
+    if len(cents) < 2:
+        return turns
+    level = np.abs(np.gradient(_smooth(cents, 3))) / hop_s < FLAT_CENTS_PER_S
+    points = set(turns)
+    for start, end in zip(turns, turns[1:]):
+        changes = np.flatnonzero(np.diff(np.concatenate([[0], level[start : end + 1], [0]])))
+        for first, stop in zip(changes[::2], changes[1::2]):
+            touches_turn = first == 0 or stop == end - start + 1
+            if stop - first >= _MIN_FLAT_FRAMES and not touches_turn:
+                points.add(start + int(first + stop) // 2)
+    return sorted(points)
+
+
+def _turning_points(cents: np.ndarray) -> list[int]:
+    """Peaks and valleys at least NOTE_CHANGE_CENTS apart, with both ends."""
+    points = [0]
+    high = low = 0
+    direction = 0
+    for index in range(1, len(cents)):
+        if cents[index] > cents[high]:
+            high = index
+        if cents[index] < cents[low]:
+            low = index
+        fell = cents[high] - cents[index] >= NOTE_CHANGE_CENTS
+        rose = cents[index] - cents[low] >= NOTE_CHANGE_CENTS
+        if fell and direction >= 0:
+            points.append(high)
+            direction, high, low = -1, index, index
+        elif rose and direction <= 0:
+            points.append(low)
+            direction, high, low = 1, index, index
+    if direction != 0:
+        points.append(high if direction > 0 else low)
+    points.append(len(cents) - 1)
+    return sorted(set(points))
+
+
+def _wobble_cents(note: np.ndarray) -> float:
+    frames = np.arange(len(note))
+    return float(np.std(note - np.polyval(np.polyfit(frames, note, 1), frames)))
+
+
+def _held_frames(note: np.ndarray) -> int:
+    highs: deque[int] = deque()
+    lows: deque[int] = deque()
+    start = longest = 0
+    for index, value in enumerate(note):
+        while highs and note[highs[-1]] <= value:
+            highs.pop()
+        while lows and note[lows[-1]] >= value:
+            lows.pop()
+        highs.append(index)
+        lows.append(index)
+        while note[highs[0]] - note[lows[0]] > HELD_BAND_CENTS:
+            start += 1
+            if highs[0] < start:
+                highs.popleft()
+            if lows[0] < start:
+                lows.popleft()
+        longest = max(longest, index - start + 1)
+    return longest
