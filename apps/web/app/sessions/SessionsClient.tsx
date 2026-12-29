@@ -12,6 +12,7 @@ import { type FormEvent, useEffect, useState } from 'react';
 
 import { apiFetch } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { type FeedbackRequest, useFeedbackRequests } from '../../lib/feedback-requests';
 import {
   enqueueFeedback,
   getFeedback,
@@ -45,15 +46,6 @@ const FEEDBACK_SLOW_MS = 2 * 60_000;
 // jobs queue up behind it. The API does not report that, so the client stops here.
 const FEEDBACK_GIVE_UP_MS = 20 * 60_000;
 
-interface FeedbackRequest {
-  error: string | null;
-  phase: 'sending' | 'waiting' | 'slow' | 'stopped' | 'failed';
-  // What the page showed when the user asked. It stays on screen until a
-  // feedback with another id arrives.
-  previous: FeedbackResponse | null;
-  requestedAt: number;
-}
-
 export function SessionsClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -63,8 +55,7 @@ export function SessionsClient() {
   const [uploadedSessionId, setUploadedSessionId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  // Keyed by session id, so requests for different sessions do not affect each other.
-  const [feedbackRequests, setFeedbackRequests] = useState<Record<string, FeedbackRequest>>({});
+  const [feedbackRequests, setFeedbackRequests] = useFeedbackRequests();
   // A fresh upload outranks the URL: every list entry is a `?id=` link, so once
   // the user has opened any session the param would otherwise pin the detail
   // pane to the old one and hide the new upload's analysis progress. Clicking a

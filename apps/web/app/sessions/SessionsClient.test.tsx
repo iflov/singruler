@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { FeedbackRequestsProvider } from '../../lib/feedback-requests';
 import type { FeedbackResponse, SessionResponse } from '../../lib/types';
 import { SessionsClient } from './SessionsClient';
 
@@ -102,7 +103,9 @@ describe('SessionsClient', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <SessionsClient />
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
       </QueryClientProvider>,
     );
 
@@ -124,7 +127,9 @@ describe('SessionsClient', () => {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       render(
         <QueryClientProvider client={queryClient}>
-          <SessionsClient />
+          <FeedbackRequestsProvider>
+            <SessionsClient />
+          </FeedbackRequestsProvider>
         </QueryClientProvider>,
       );
 
@@ -138,7 +143,9 @@ describe('SessionsClient', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <SessionsClient />
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
       </QueryClientProvider>,
     );
     const button = await screen.findByRole('button', { name: '피드백 생성' });
@@ -190,7 +197,9 @@ describe('SessionsClient', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <SessionsClient />
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
       </QueryClientProvider>,
     );
     await screen.findByText('호흡 압력을 먼저 안정화하세요.');
@@ -206,7 +215,9 @@ describe('SessionsClient', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <SessionsClient />
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
       </QueryClientProvider>,
     );
     await screen.findByText('호흡 압력을 먼저 안정화하세요.');
@@ -308,7 +319,9 @@ describe('SessionsClient', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const ui = () => (
       <QueryClientProvider client={queryClient}>
-        <SessionsClient />
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
       </QueryClientProvider>
     );
     const view = render(ui());
@@ -366,6 +379,100 @@ describe('SessionsClient', () => {
     expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
   });
 
+  // Like opening another page in the app: the page unmounts, the providers stay.
+  async function openSessionThenLeave() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = (onSessionPage: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <FeedbackRequestsProvider>
+          {onSessionPage ? <SessionsClient /> : <p>추세 화면</p>}
+        </FeedbackRequestsProvider>
+      </QueryClientProvider>
+    );
+    const view = render(ui(true));
+    await screen.findByText('호흡 압력을 먼저 안정화하세요.');
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    await advance(10);
+    view.rerender(ui(false));
+    expect(screen.getByText('추세 화면')).toBeVisible();
+    return async () => {
+      view.rerender(ui(true));
+      await advance(10);
+    };
+  }
+
+  it('keeps waiting after the user visits another page', async () => {
+    const comeBack = await openSessionThenLeave();
+    await advance(30_000);
+    await comeBack();
+    expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+
+    const callsBefore = mocks.getFeedback.mock.calls.length;
+    await advance(10_000);
+    expect(mocks.getFeedback.mock.calls.length - callsBefore).toBe(5);
+
+    mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+    await advance(2_100);
+    expect(screen.getByText('새 본문')).toBeVisible();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+    expect(mocks.enqueueFeedback).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows feedback that arrived while the user was on another page', async () => {
+    const comeBack = await openSessionThenLeave();
+    mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+    await advance(30_000);
+    await comeBack();
+    expect(screen.getByText('새 본문')).toBeVisible();
+    expect(screen.queryByText(/만드는 중입니다/)).toBeNull();
+    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+
+    const callsAfter = mocks.getFeedback.mock.calls.length;
+    await advance(60_000);
+    expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
+  });
+
+  it.each([
+    [3 * 60_000, /아직 처리 중입니다/, '피드백 생성 중...'],
+    [21 * 60_000, /자동 확인을 멈췄습니다/, '피드백 생성'],
+  ])('catches up on the time spent on another page (%i ms)', async (away, notice, button) => {
+    const comeBack = await openSessionThenLeave();
+    await advance(away);
+    await comeBack();
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
+    expect(screen.getByRole('button', { name: button })).toBeVisible();
+  });
+
+  it.each(['accepted', 'rejected'])(
+    'handles a request that is %s while the user is on another page',
+    async (outcome) => {
+      let settle: () => void = () => undefined;
+      mocks.enqueueFeedback.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'accepted'
+                ? resolve({ entryId: 'entry-1', status: 'queued' })
+                : reject(new Error('요청을 넣지 못했습니다.'));
+          }),
+      );
+      const comeBack = await openSessionThenLeave();
+      settle();
+      await advance(10);
+      await comeBack();
+      if (outcome === 'accepted') {
+        expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
+        expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
+      } else {
+        expect(screen.getByText('요청을 넣지 못했습니다.')).toBeVisible();
+        expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+      }
+    },
+  );
+
   it('shows a fresh upload instead of the session pinned by a stale ?id=', async () => {
     const uploaded: SessionResponse = {
       ...analyzedSession,
@@ -379,7 +486,9 @@ describe('SessionsClient', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <SessionsClient />
+        <FeedbackRequestsProvider>
+          <SessionsClient />
+        </FeedbackRequestsProvider>
       </QueryClientProvider>,
     );
     await screen.findByRole('button', { name: '피드백 생성' });
