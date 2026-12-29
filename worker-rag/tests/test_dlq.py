@@ -50,9 +50,10 @@ def test_execute_moves_only_the_named_entry_and_restores_the_job(dead_letters, c
     assert client.xlen(config.stream) == 1
 
 
-def test_execute_needs_complete_ids(dead_letters) -> None:
+def test_execute_needs_complete_ids_and_the_full_option(dead_letters) -> None:
     client, config, ids = dead_letters
-    for argv in (["--execute"], [ids[0].split("-")[0], "--execute"], ["-", "--execute"], ["+", "--execute"]):
+    for argv in (["--execute"], [ids[0].split("-")[0], "--execute"], ["-", "--execute"], ["+", "--execute"],
+                 [ids[0], "--e"], [ids[0], "--exec"]):
         with pytest.raises(SystemExit):
             run(argv, client, config)
     assert client.xlen(config.dlq_stream) == 2

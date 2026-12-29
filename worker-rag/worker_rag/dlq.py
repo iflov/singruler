@@ -44,7 +44,8 @@ def main() -> int:
 
 
 def run(argv: list[str], client: Redis, config: WorkerConfig) -> int:
-    parser = argparse.ArgumentParser(prog="python -m worker_rag.dlq")
+    # Without allow_abbrev=False, --e would count as --execute.
+    parser = argparse.ArgumentParser(prog="python -m worker_rag.dlq", allow_abbrev=False)
     parser.add_argument("ids", nargs="*", metavar="ID", type=_entry_id)
     parser.add_argument("--execute", action="store_true", help="requeue the given IDs")
     args = parser.parse_args(argv)

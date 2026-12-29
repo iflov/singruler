@@ -60,8 +60,9 @@ class OpenAIEmbedding:
 def post_ollama(base_url: str, path: str, payload: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
     """POST to the Ollama server.
 
-    Connection errors, timeouts and server errors propagate to the job loop, which
-    retries them. A missing model stays missing until someone pulls it.
+    Connection errors, timeouts, a connection lost during the reply and server errors
+    propagate to the job loop, which retries them. A missing model stays missing until
+    someone pulls it, and a reply received in full but unusable would come back the same.
     """
     request = urllib.request.Request(
         base_url.rstrip("/") + path,
@@ -70,7 +71,9 @@ def post_ollama(base_url: str, path: str, payload: dict[str, Any], *, timeout_s:
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
-            body = json.load(response)
+            raw = response.read()
+            # Without either header, a lost connection looks like the end of the reply.
+            complete = "Content-Length" in response.headers or response.chunked
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
@@ -78,8 +81,19 @@ def post_ollama(base_url: str, path: str, payload: dict[str, Any], *, timeout_s:
         raise PermanentJobError(
             f"Ollama {path} returned 404: {detail}", reason="model_not_found"
         ) from error
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError) as error:  # bad JSON, bad UTF-8 or too deeply nested
+        if not complete:
+            raise ConnectionError(f"Ollama {path} reply may have been cut: {error}") from error
+        raise PermanentJobError(
+            f"Ollama {path} returned {len(raw)} bytes that are not valid JSON: {error}",
+            reason="invalid_response",
+        ) from error
     if not isinstance(body, dict):
-        raise ValueError(f"Ollama {path} must return a JSON object")
+        raise PermanentJobError(
+            f"Ollama {path} must return a JSON object", reason="invalid_response"
+        )
     return body
 
 
@@ -104,6 +118,11 @@ class OllamaEmbedding:
                 "Ollama must return one embedding per input text", reason="invalid_response"
             )
         for embedding in embeddings:
+            if not _is_vector(embedding):
+                raise PermanentJobError(
+                    "Ollama must return each embedding as a list of finite numbers",
+                    reason="invalid_response",
+                )
             ensure_embedding_dim(embedding, self.expected_dim)
         return embeddings
 
@@ -123,6 +142,15 @@ def build_embedding_port(config: WorkerConfig) -> EmbeddingPort:
         expected_dim=config.embedding_dim,
         model=config.embedding_model,
     )
+
+
+def _is_vector(value: object) -> bool:
+    try:
+        return isinstance(value, list) and all(
+            type(item) in (int, float) and math.isfinite(item) for item in value
+        )
+    except OverflowError:  # an integer too large for a float
+        return False
 
 
 def ensure_embedding_dim(embedding: list[float], expected_dim: int) -> None:

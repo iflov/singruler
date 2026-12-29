@@ -53,12 +53,13 @@ docker compose up -d --build worker-rag
 docker compose run --rm worker-rag python -c "from worker_rag.config import load_config; from worker_rag.reindex import run; print(run(load_config()))"
 ```
 
-컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있거나 제한 시간을 넘기면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다. 모델을 내려받지 않았거나(404) 모델 응답을 쓸 수 없으면(잘린 JSON 등) 재시도 없이 바로 `feedback:dlq`로 간다.
+컨테이너는 `http://host.docker.internal:11434`로 Ollama를 부른다. 다른 주소는 `WORKER_RAG_OLLAMA_URL`로 준다. Ollama가 꺼져 있거나 제한 시간을 넘기면 잡은 재시도되고, 한도를 넘으면 `feedback:dlq`로 간다. 모델을 내려받지 않았거나(404) 모델 응답을 끝까지 받았는데 쓸 수 없으면(잘린 JSON 등) 재시도 없이 바로 `feedback:dlq`로 간다.
 
 워커는 아래 설정이면 시작하지 않는다. Compose에서는 컨테이너가 계속 재시작하므로 `docker compose ps`로 확인하고 `docker compose logs worker-rag`의 마지막 줄에서 이유를 본다. 재투입 명령도 같은 설정을 검사한다.
 
 - `EMBEDDING_DIM`이 1024가 아니다. 옛 `.env`의 3072가 남아 있을 때다.
 - `OLLAMA_TIMEOUT_S`에 한 잡의 Ollama 호출 수(임베딩과 생성 모두 Ollama면 2)를 곱한 시간이 `XAUTOCLAIM_MIN_IDLE_MS` 이상이다. 기본값은 120초 × 2 < 300초다. Compose에서 `XAUTOCLAIM_MIN_IDLE_MS`는 `worker-audio`도 같은 값을 쓴다.
+- Ollama를 쓰는데 `OLLAMA_TIMEOUT_S`가 0 이하이거나 유한한 숫자가 아니다.
 
 DB 마이그레이션 `ResizeKbEmbedding`은 옛 벡터를 비운다. 적용한 뒤에는 위 재색인을 한 번 실행한다. 현재 임베딩 모델의 벡터가 없는 조각이 하나라도 있으면 KB 검색이 필요한 잡은 새 피드백을 만들지 않고 실패로 둔다. 이때 과거 피드백은 그대로 남고, 잡은 약 5분마다 재시도되다가 약 15분 뒤 `feedback:dlq`로 간다. 그 뒤에 재색인했다면 아래 명령으로 다시 넣는다. 워커가 fake로 잘못 떠 있을 때도 같다. KB를 검색하지 않는 두 경우는 색인을 기다리지 않는다. 약점이 없는 세션은 근거 없음으로 저장하며 과거 피드백을 대체하고, `force`가 아닌 요청에 같은 약점 조합과 같은 생성 모델의 저장본이 있으면 그대로 쓴다.
 

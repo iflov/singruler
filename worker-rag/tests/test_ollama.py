@@ -1,6 +1,7 @@
 """Ollama providers against a local HTTP stub: request shape, response checks, failures."""
 from __future__ import annotations
 
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from threading import Thread
@@ -25,9 +26,11 @@ def server():
             length = int(self.headers["Content-Length"])
             stub.requests.append((self.path, json.loads(self.rfile.read(length))))
             time.sleep(stub.delay_s)
-            body = json.dumps(stub.reply).encode()
+            # Bytes are sent as they are, to answer with something json.dumps cannot make.
+            body = stub.reply if isinstance(stub.reply, bytes) else json.dumps(stub.reply).encode()
             self.send_response(stub.status)
-            self.send_header("Content-Length", str(len(body)))
+            if stub.send_length:
+                self.send_header("Content-Length", str(len(body) + stub.missing_bytes))
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -39,6 +42,7 @@ def server():
 
     stub = HTTPServer(("127.0.0.1", 0), Handler)
     stub.requests, stub.reply, stub.delay_s, stub.status = [], {}, 0.0, 200
+    stub.missing_bytes, stub.send_length = 0, True
     stub.url = f"http://127.0.0.1:{stub.server_port}"
     Thread(target=stub.serve_forever, daemon=True).start()
     yield stub
@@ -99,6 +103,44 @@ def test_embedding_rejects_wrong_dimension_and_missing_vectors(server) -> None:
         port.embed(["a"])
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b'{"embeddings":[',
+        b"\xff\xfe",
+        b"",
+        b"[]",
+        b'{"embeddings": [null]}',
+        b'{"embeddings": ["ab"]}',
+        b'{"embeddings": [[0.6, null]]}',
+        b'{"embeddings": [[0.6, NaN]]}',
+        b'{"embeddings": [[0.6, 1' + b"0" * 400 + b"]]}",
+        b"[" * 200_000,
+    ],
+    ids=["cut", "not-utf8", "empty", "array", "null-vector", "text-vector", "null-number", "nan", "huge-integer", "deep"],
+)
+def test_unusable_reply_received_in_full_is_permanent(server, reply: bytes) -> None:
+    server.reply = reply
+    with pytest.raises(PermanentJobError) as caught:
+        OllamaEmbedding(base_url=server.url, expected_dim=2, model="m", timeout_s=5).embed(["a"])
+    assert caught.value.reason == "invalid_response"
+
+
+def test_connection_lost_during_the_reply_is_retried(server) -> None:
+    server.reply, server.missing_bytes = b'{"embeddings":[', 10
+    with pytest.raises(IncompleteRead):
+        OllamaEmbedding(base_url=server.url, expected_dim=2, model="m", timeout_s=5).embed(["a"])
+
+
+def test_cut_reply_without_a_length_may_be_a_lost_connection_so_it_is_retried(server) -> None:
+    server.reply, server.send_length = b'{"embeddings":[', False
+    port = OllamaEmbedding(base_url=server.url, expected_dim=2, model="m", timeout_s=5)
+    with pytest.raises(ConnectionError):
+        port.embed(["a"])
+    server.reply = {"embeddings": [[0.6, 0.8]]}
+    assert port.embed(["a"]) == [[0.6, 0.8]]
+
+
 def test_stopped_or_slow_server_raises_so_the_job_stays_pending(server) -> None:
     server.reply, server.delay_s = {"embeddings": [[1.0]]}, 0.5
     with pytest.raises(TimeoutError):
@@ -152,7 +194,6 @@ def test_vertex_needs_a_model_name_and_unknown_providers_are_rejected(clean_env:
         ("149.9", "ollama", True),
         ("150", "ollama", False),
         ("200", "ollama", False),
-        ("nan", "ollama", False),
         # Only the embedding call goes to Ollama.
         ("200", "vertex", True),
         ("300", "vertex", False),
@@ -169,6 +210,37 @@ def test_ollama_calls_must_finish_before_the_job_is_reclaimed(
     else:
         with pytest.raises(ValueError, match="OLLAMA_TIMEOUT_S.*XAUTOCLAIM_MIN_IDLE_MS"):
             load_config()
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "generation_provider", "min_idle_ms", "accepted"),
+    [
+        # In binary floating point 1.001 * 1000 is 1000.9999999999999.
+        ("1.001", "vertex", "1001", False),
+        ("1.0009", "vertex", "1001", True),
+        ("1.001", "ollama", "2002", False),
+        ("1.0009", "ollama", "2002", True),
+    ],
+)
+def test_equal_times_are_rejected_without_a_rounding_error(
+    clean_env: pytest.MonkeyPatch, timeout_s: str, generation_provider: str, min_idle_ms: str, accepted: bool
+) -> None:
+    clean_env.setenv("OLLAMA_TIMEOUT_S", timeout_s)
+    clean_env.setenv("GENERATION_PROVIDER", generation_provider)
+    clean_env.setenv("GENERATION_MODEL", "m")
+    clean_env.setenv("XAUTOCLAIM_MIN_IDLE_MS", min_idle_ms)
+    if accepted:
+        assert load_config().ollama_timeout_s == float(timeout_s)
+    else:
+        with pytest.raises(ValueError, match="OLLAMA_TIMEOUT_S.*XAUTOCLAIM_MIN_IDLE_MS"):
+            load_config()
+
+
+@pytest.mark.parametrize("timeout_s", ["0", "-1", "-inf", "inf", "nan"])
+def test_ollama_timeout_must_be_a_positive_number(clean_env: pytest.MonkeyPatch, timeout_s: str) -> None:
+    clean_env.setenv("OLLAMA_TIMEOUT_S", timeout_s)
+    with pytest.raises(ValueError, match="OLLAMA_TIMEOUT_S"):
+        load_config()
 
 
 def test_fake_providers_ignore_the_ollama_timeout(clean_env: pytest.MonkeyPatch) -> None:

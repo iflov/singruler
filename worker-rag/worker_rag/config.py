@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
+import math
 import os
 
 EMBEDDING_MODEL = "bge-m3"
@@ -104,10 +106,16 @@ def _check_config(config: WorkerConfig) -> WorkerConfig:
         )
     # One feedback job makes one embedding and one generation call.
     calls = [config.embedding_provider, config.generation_provider].count("ollama")
-    # Written as `not (<)` so a NaN timeout is rejected too.
-    if calls and not calls * config.ollama_timeout_s * 1000 < config.xautoclaim_min_idle_ms:
+    if not calls:
+        return config
+    if not (math.isfinite(config.ollama_timeout_s) and config.ollama_timeout_s > 0):
         raise ValueError(
-            f"OLLAMA_TIMEOUT_S={config.ollama_timeout_s:g} for {calls} call(s) must stay below "
+            f"OLLAMA_TIMEOUT_S must be a positive number, got {config.ollama_timeout_s:g}"
+        )
+    # Decimal, because 1.001 * 1000 is just below 1001 in binary floating point.
+    if calls * Decimal(str(config.ollama_timeout_s)) * 1000 >= config.xautoclaim_min_idle_ms:
+        raise ValueError(
+            f"OLLAMA_TIMEOUT_S={config.ollama_timeout_s} for {calls} call(s) must stay below "
             f"XAUTOCLAIM_MIN_IDLE_MS={config.xautoclaim_min_idle_ms}, or a slow job runs twice"
         )
     return config
