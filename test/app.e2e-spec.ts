@@ -82,7 +82,7 @@ const ragAdminEmail = 'feedback-admin@example.com';
 process.env.ANALYSIS_STREAM = analysisStream;
 process.env.ANALYSIS_GROUP = analysisGroup;
 process.env.FEEDBACK_STREAM = feedbackStream;
-const fakeGcsEndpoint = process.env.STORAGE_PUBLIC_ENDPOINT ?? 'http://localhost:4443';
+const fakeGcsEndpoint = process.env.STORAGE_PUBLIC_ENDPOINT ?? 'http://127.0.0.1:4443';
 const fakeGcsBucket = process.env.GCS_BUCKET ?? 'singruler-test';
 
 jest.setTimeout(90_000);
@@ -175,9 +175,9 @@ function runWorkerOnce(
       ANALYSIS_GROUP: analysisGroup,
       ANALYSIS_STREAM: analysisStream,
       GCS_BUCKET: fakeGcsBucket,
-      PG_DSN: 'postgresql://app:app@localhost:5432/app',
+      PG_DSN: 'postgresql://app:app@127.0.0.1:5432/app',
       PYTHONPATH: join(process.cwd(), 'worker-audio'),
-      REDIS_URL: 'redis://localhost:6379/0',
+      REDIS_URL: 'redis://127.0.0.1:6379/0',
       STORAGE_ENDPOINT: fakeGcsEndpoint,
       STORAGE_PUBLIC_ENDPOINT: fakeGcsEndpoint,
       WORKER_BLOCK_MS: '15000',
@@ -241,7 +241,7 @@ describe('AppController (e2e)', () => {
 
   beforeAll(async () => {
     await ensureFakeGcsBucket();
-    redis = new Redis('redis://localhost:6379/0', {
+    redis = new Redis('redis://127.0.0.1:6379/0', {
       enableReadyCheck: false,
       lazyConnect: true,
       maxRetriesPerRequest: 1,
@@ -249,7 +249,7 @@ describe('AppController (e2e)', () => {
     await redis.connect();
     await redis.del(analysisStream);
     await redis.del(feedbackStream);
-    sessionRedis = new Redis('redis://localhost:6380/0', {
+    sessionRedis = new Redis('redis://127.0.0.1:6380/0', {
       enableReadyCheck: false,
       lazyConnect: true,
       maxRetriesPerRequest: 1,
