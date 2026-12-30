@@ -93,6 +93,24 @@ def test_narrow_range_needs_a_moving_pitch(width_st: float | None, flagged: bool
     assert ("narrow_range" in flags) is flagged
 
 
+@pytest.mark.parametrize(
+    ("range_st", "width_st", "flagged"),
+    [
+        (4.0 - 1e-14, 3.0, False),
+        (4.0 - 1e-6, 3.0, True),
+        (1.5 - 1e-14, 1.5 - 1e-14, True),
+        (1.5 - 1e-6, 3.0, False),
+        (3.0, 1.5 - 1e-6, False),
+    ],
+)
+def test_narrow_range_limits_ignore_rounding_errors(
+    monkeypatch: pytest.MonkeyPatch, range_st: float, width_st: float, flagged: bool
+) -> None:
+    monkeypatch.setattr("worker_audio.rules.dynamic_range_st", lambda low, high: range_st)
+
+    assert ("narrow_range" in by_tag(apply_rules(make_metrics(melody_width_st=width_st)))) is flagged
+
+
 def test_none_f0_skips_narrow_range() -> None:
     assert "narrow_range" not in by_tag(apply_rules(make_metrics(f0_min_hz=None)))
 

@@ -45,6 +45,9 @@ HELD_BAND_CENTS = 220.0
 MIN_PITCHED_NOTE_S = 0.15
 # Leaves out short scoops, falls and octave errors at either end of the pitch.
 MELODY_WIDTH_PERCENTILES = (10, 90)
+# A note this close to a straight line is one held pitch, even when it sinks. Two or more
+# notes read as one are a staircase, and leave it further. Picked on synthetic singing.
+MAX_STRAIGHT_NOTE_CENTS = 25.0
 
 _NOTE_EDGE_FRAMES = 3
 
@@ -83,13 +86,13 @@ def pitch_stability_cents(notes: list[np.ndarray], hop_s: float) -> float | None
 def melody_width_st(notes: list[np.ndarray], hop_s: float) -> float | None:
     """How far the smoothed pitch moves over the recording, in semitones. None without a note.
 
-    The notes are joined, so the result does not depend on how a legato melody was split.
-    A single note counts without its straight trend: a held note that sinks is not a melody.
+    The notes are joined, so it matters little how a legato melody was split. A straight
+    note counts at its mean pitch: a held note that sinks is not a melody.
     """
     pitched = [note for note in notes if len(note) * hop_s >= MIN_PITCHED_NOTE_S]
     if not pitched:
         return None
-    curve = _without_trend(pitched[0]) if len(pitched) == 1 else np.concatenate(pitched)
+    curve = np.concatenate([_level_if_straight(note) for note in pitched])
     return float(np.ptp(np.percentile(curve, MELODY_WIDTH_PERCENTILES))) / 100.0
 
 
@@ -205,6 +208,11 @@ def _turning_points(values: np.ndarray, min_change: float) -> list[int]:
 
 def _wobble_cents(note: np.ndarray) -> float:
     return float(np.std(_without_trend(note)))
+
+
+def _level_if_straight(note: np.ndarray) -> np.ndarray:
+    level = _without_trend(note)
+    return level + np.mean(note) if np.std(level) < MAX_STRAIGHT_NOTE_CENTS else note
 
 
 def _without_trend(note: np.ndarray) -> np.ndarray:

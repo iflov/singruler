@@ -35,9 +35,16 @@ def melody(semitones: list[int], note_s: float, slide_s: float = 0.08) -> np.nda
     return np.concatenate(notes)
 
 
-def sing(cents: np.ndarray, base_hz: float = 220.0, harmonics: int = 7) -> AudioMetrics:
+def sing(
+    cents: np.ndarray,
+    base_hz: float = 220.0,
+    harmonics: int = 7,
+    silences_s: tuple[tuple[float, float], ...] = (),
+) -> AudioMetrics:
     phase = 2 * np.pi * np.cumsum(base_hz * 2 ** (cents / 1200)) / SAMPLE_RATE
     voice = 0.3 * sum(np.sin(k * phase) / k for k in range(1, harmonics + 1))
+    for start_s, end_s in silences_s:
+        voice[int(start_s * SAMPLE_RATE) : int(end_s * SAMPLE_RATE)] = 0.0
     buffer = io.BytesIO()
     sf.write(buffer, voice, SAMPLE_RATE, format="WAV", subtype="PCM_16")
     return analyze_audio_bytes(buffer.getvalue())
@@ -112,6 +119,22 @@ def test_one_note_exercise_does_not_judge_the_range(cents: np.ndarray) -> None:
     assert "narrow_range" not in tags(sing(cents))
 
 
+def test_sinking_note_with_a_break_or_repeats_does_not_judge_the_range() -> None:
+    sinking = np.linspace(0.0, -200.0, 3 * SAMPLE_RATE)
+
+    assert "narrow_range" not in tags(sing(sinking, silences_s=((1.4, 1.6),)))
+    assert "narrow_range" not in tags(sing(np.tile(sinking, 3), silences_s=((2.9, 3.1), (5.9, 6.1))))
+
+
+@pytest.mark.parametrize("semitones", [[0, 1, 2], [0, 2, 3], [2, 1, 0]], ids=str)
+def test_small_one_way_melody_with_vibrato_is_narrow(semitones: list[int]) -> None:
+    assert "narrow_range" in tags(sing(melody(semitones, 0.8) + wave(5.5, 100.0, 2.4)))
+
+
+def test_exact_four_semitones_are_not_narrow() -> None:
+    assert "narrow_range" not in tags(sing(melody([0, 2, 4, 2, 0], 0.6), base_hz=110.0))
+
+
 @pytest.mark.parametrize(
     ("semitones", "narrow"),
     [([0, 2, 0, 2], True), ([0, 2, 3, 2, 0], True), ([0, 2, 4, 5, 7], False)],
@@ -136,13 +159,15 @@ def test_small_fast_melody_is_narrow(semitones: list[int]) -> None:
     assert "narrow_range" in tags(sing(melody(semitones, 0.2, slide_s=0.05)))
 
 
-def test_melody_width_joins_the_notes_and_levels_a_single_one() -> None:
+def test_melody_width_joins_the_notes_and_levels_the_straight_ones() -> None:
     low, high = np.zeros(50), np.full(50, 300.0)
     sinking = np.linspace(0.0, -300.0, 100)
 
     assert melody_width_st([low, high], 0.016) == pytest.approx(3.0)
     assert melody_width_st([np.concatenate([low, high, low])], 0.016) == pytest.approx(3.0)
     assert melody_width_st([sinking], 0.016) == pytest.approx(0.0)
+    assert melody_width_st([sinking, sinking], 0.016) == pytest.approx(0.0)
+    assert melody_width_st([sinking, sinking + 300.0], 0.016) == pytest.approx(3.0)
     # Too short to be a sung pitch: 9 frames are 0.144 s, 10 frames are 0.16 s.
     assert melody_width_st([low, np.full(9, 300.0)], 0.016) == pytest.approx(0.0)
     assert melody_width_st([low, np.full(10, 300.0)], 0.016) == pytest.approx(3.0)

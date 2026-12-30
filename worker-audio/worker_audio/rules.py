@@ -18,6 +18,8 @@ THRESHOLD_NARROW_RANGE_ST = 4.0
 # semitones, like a small melody, but smoothing flattens it. A swing slower than about 2 Hz
 # still looks like a melody (ADR-004).
 MIN_MELODY_RANGE_ST = 1.5
+# An exact 4-semitone range can come out as 3.9999999999999973.
+RANGE_TOLERANCE_ST = 1e-9
 THRESHOLD_SHORT_SUSTAIN_WARNING = 1.0
 THRESHOLD_SHORT_SUSTAIN_CRITICAL = 0.5
 MIN_RULE_VOICED_FRAMES = MIN_VOICED_FRAMES * 2
@@ -77,10 +79,12 @@ def _append_unstable_pitch(flags: list[WeaknessFlag], metrics: AudioMetrics) -> 
 def _append_narrow_range(flags: list[WeaknessFlag], metrics: AudioMetrics) -> None:
     observed = dynamic_range_st(metrics.f0_min_hz, metrics.f0_max_hz)
     width = metrics.melody_width_st
-    if observed is None or width is None or min(observed, width) < MIN_MELODY_RANGE_ST:
+    if observed is None or width is None:
+        return
+    if min(observed, width) < MIN_MELODY_RANGE_ST - RANGE_TOLERANCE_ST:
         return
 
-    if observed < THRESHOLD_NARROW_RANGE_ST:
+    if observed < THRESHOLD_NARROW_RANGE_ST - RANGE_TOLERANCE_ST:
         flags.append(
             WeaknessFlag(
                 tag="narrow_range",
