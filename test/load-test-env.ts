@@ -41,4 +41,5 @@ process.env.STORAGE_PUBLIC_ENDPOINT = storageOrigin;
 process.env.SIGNED_URL_TTL_SEC = '900';
 process.env.ANALYSIS_STREAM = `analysis:jobs:e2e:${process.pid}`;
 process.env.ANALYSIS_GROUP = `audio-workers-e2e-${process.pid}`;
+process.env.FEEDBACK_STREAM = `feedback:jobs:e2e:${process.pid}`;
 process.env.RAG_ADMIN_EMAILS = 'feedback-admin@example.com';
