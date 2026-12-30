@@ -883,8 +883,9 @@ describe('SessionsClient', () => {
     await advance(20 * 60_000);
     await comeBack();
     expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
-    await act(async () => {
+    await act(() => {
       accept();
+      return Promise.resolve();
     });
     await advance(10);
     expect(screen.queryByText(/응답이 없습니다/)).toBeNull();
