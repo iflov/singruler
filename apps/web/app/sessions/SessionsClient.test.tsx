@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   enqueueFeedback: vi.fn(),
   getFeedback: vi.fn(),
+  getFeedbackRequest: vi.fn(),
   replace: vi.fn(),
   selectedId: 'session-1',
   signedIn: true,
@@ -40,6 +41,7 @@ vi.mock('../../lib/sessions', async (importOriginal) => {
     ...original,
     enqueueFeedback: mocks.enqueueFeedback,
     getFeedback: mocks.getFeedback,
+    getFeedbackRequest: mocks.getFeedbackRequest,
     uploadAudioFile: mocks.uploadAudioFile,
   };
 });
@@ -103,6 +105,26 @@ const feedback: FeedbackResponse = {
   status: 'grounded',
 };
 
+function requestStatus(
+  status: 'queued' | 'retrying' | 'succeeded' | 'failed',
+  failureReason: string | null = null,
+  id = 'request-1',
+) {
+  const now = new Date().toISOString();
+  return { createdAt: now, failureReason, id, status, updatedAt: now };
+}
+
+const serverRequests = new Map<string, ReturnType<typeof requestStatus>>();
+
+function acceptRequest(sessionId = 'session-1', id = 'request-1') {
+  serverRequests.set(sessionId, requestStatus('queued', null, id));
+  return { entryId: 'entry-1', requestId: id, status: 'queued' };
+}
+
+function finishRequest() {
+  serverRequests.set('session-1', requestStatus('succeeded'));
+}
+
 describe('SessionsClient', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -113,9 +135,70 @@ describe('SessionsClient', () => {
     mocks.signedIn = true;
     mocks.apiFetch.mockReset().mockResolvedValue({ items: [analyzedSession], nextCursor: null });
     mocks.getFeedback.mockReset().mockResolvedValue(feedback);
-    mocks.enqueueFeedback.mockReset().mockResolvedValue({ entryId: 'entry-1', status: 'queued' });
+    serverRequests.clear();
+    mocks.getFeedbackRequest
+      .mockReset()
+      .mockImplementation((id: string) => Promise.resolve(serverRequests.get(id) ?? null));
+    mocks.enqueueFeedback
+      .mockReset()
+      .mockImplementation((id: string) => Promise.resolve(acceptRequest(id)));
     mocks.uploadAudioFile.mockReset();
   });
+
+  it.each(['queued', 'retrying', 'failed'] as const)(
+    'restores a server-side %s request in a fresh page',
+    async (status) => {
+      mocks.getFeedbackRequest.mockResolvedValue(
+        requestStatus(status, status === 'failed' ? 'model_not_found' : null),
+      );
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackRequestsProvider>
+            <SessionsClient />
+          </FeedbackRequestsProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText(feedback.body)).toBeVisible();
+      if (status === 'failed') {
+        expect(await screen.findByText(/모델을 찾을 수 없습니다/)).toBeVisible();
+        expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+      } else {
+        expect(
+          await screen.findByRole('button', {
+            name: status === 'retrying' ? '피드백 다시 시도 중...' : '피드백 생성 중...',
+          }),
+        ).toBeDisabled();
+      }
+    },
+  );
+
+  it.each(['queued', 'retrying'] as const)(
+    'allows another request after 20 minutes without a %s update',
+    async (status) => {
+      const now = Date.now();
+      const boundary = new Date(now - 20 * 60_000).toISOString();
+      const fresh = new Date(now - 60_000).toISOString();
+      mocks.getFeedbackRequest.mockResolvedValue({
+        ...requestStatus(status),
+        createdAt: status === 'queued' ? boundary : '2026-01-01T00:00:00.000Z',
+        updatedAt: status === 'queued' ? fresh : boundary,
+      });
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <FeedbackRequestsProvider>
+            <SessionsClient />
+          </FeedbackRequestsProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText(/응답이 없습니다/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+      await waitFor(() => expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', true));
+    },
+  );
 
   it('renders full metrics, weakness evidence, feedback, and citations', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -257,6 +340,54 @@ describe('SessionsClient', () => {
     });
   }
 
+  it('shows the missing model and enables retry on the next status check', async () => {
+    await regenerateFeedbackWithFakeTimers();
+    serverRequests.set('session-1', requestStatus('failed', 'model_not_found'));
+    await advance(2_100);
+
+    expect(screen.getByText(/모델을 찾을 수 없습니다/)).toBeVisible();
+    expect(screen.getByText(feedback.body)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
+    await advance(10);
+    expect(mocks.enqueueFeedback).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not complete the latest request when an older request changes the feedback body', async () => {
+    await regenerateFeedbackWithFakeTimers();
+    serverRequests.set('session-1', requestStatus('retrying', null, 'request-2'));
+    mocks.getFeedback.mockResolvedValue({
+      ...feedback,
+      body: '앞선 요청의 결과',
+      id: 'feedback-old',
+    });
+    await advance(2_100);
+    expect(screen.getByRole('button', { name: '피드백 다시 시도 중...' })).toBeDisabled();
+
+    serverRequests.set('session-1', requestStatus('failed', 'future_code', 'request-2'));
+    await advance(2_100);
+    expect(screen.getByText('피드백 생성에 실패했습니다.')).toBeVisible();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+    expect(screen.getByText(feedback.body)).toBeVisible();
+  });
+
+  it('extends the retry deadline from the latest failed attempt and refreshes the result on success', async () => {
+    await regenerateFeedbackWithFakeTimers();
+    serverRequests.set('session-1', requestStatus('retrying'));
+    await advance(10 * 60_000);
+    serverRequests.set('session-1', {
+      ...serverRequests.get('session-1')!,
+      updatedAt: new Date().toISOString(),
+    });
+    await advance(11 * 60_000);
+    expect(screen.queryByText(/응답이 없습니다/)).toBeNull();
+    expect(screen.getByRole('button', { name: '피드백 다시 시도 중...' })).toBeDisabled();
+
+    mocks.getFeedback.mockResolvedValue({ ...feedback, body: '복구 뒤 피드백', id: 'feedback-2' });
+    finishRequest();
+    await advance(15_100);
+    expect(screen.getByText('복구 뒤 피드백')).toBeVisible();
+  });
+
   it('keeps checking slowly instead of asking for a retry after two minutes', async () => {
     await requestFeedbackWithFakeTimers();
     await advance(120_000);
@@ -265,11 +396,12 @@ describe('SessionsClient', () => {
     // A second request would only queue the same job again.
     expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
 
-    const callsBefore = mocks.getFeedback.mock.calls.length;
+    const callsBefore = mocks.getFeedbackRequest.mock.calls.length;
     await advance(60_000);
-    expect(mocks.getFeedback.mock.calls.length - callsBefore).toBe(4);
+    expect(mocks.getFeedbackRequest.mock.calls.length - callsBefore).toBe(4);
 
     mocks.getFeedback.mockResolvedValue(feedback);
+    finishRequest();
     await advance(16_000);
     expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
@@ -281,12 +413,12 @@ describe('SessionsClient', () => {
     expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
 
     await advance(60_000);
-    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
-    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+    expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
 
-    const callsAfter = mocks.getFeedback.mock.calls.length;
+    const callsAfter = mocks.getFeedbackRequest.mock.calls.length;
     await advance(60_000);
-    expect(mocks.getFeedback.mock.calls.length).toBe(callsAfter);
+    expect(mocks.getFeedbackRequest.mock.calls.length).toBe(callsAfter);
   });
 
   it('forces regeneration when the session already has grounded feedback', async () => {
@@ -323,13 +455,12 @@ describe('SessionsClient', () => {
     expect(mocks.enqueueFeedback).toHaveBeenCalledWith('session-1', true);
   }
 
-  it('waits for a new feedback id while still showing the previous feedback', async () => {
-    // The API keeps returning the old row until the worker replaces it.
+  it('waits for the request to succeed while still showing the previous feedback', async () => {
     await regenerateFeedbackWithFakeTimers();
-    const callsBefore = mocks.getFeedback.mock.calls.length;
+    const callsBefore = mocks.getFeedbackRequest.mock.calls.length;
     await advance(10_000);
 
-    expect(mocks.getFeedback.mock.calls.length - callsBefore).toBe(5);
+    expect(mocks.getFeedbackRequest.mock.calls.length - callsBefore).toBe(5);
     expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
     expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
     const button = screen.getByRole('button', { name: '피드백 생성 중...' });
@@ -342,6 +473,7 @@ describe('SessionsClient', () => {
       body: '어택을 더 부드럽게 시작하세요.',
       id: 'feedback-2',
     });
+    finishRequest();
     // One poll interval, plus time for the query result to reach the component.
     await advance(2_100);
     expect(screen.getByText('어택을 더 부드럽게 시작하세요.')).toBeVisible();
@@ -361,6 +493,7 @@ describe('SessionsClient', () => {
 
     const createdAt = '2026-01-01T00:05:00.000Z';
     mocks.getFeedback.mockResolvedValue({ ...feedback, createdAt, id: 'feedback-2' });
+    finishRequest();
     await advance(2_100);
     const after = new Date(createdAt).toLocaleString();
     expect(screen.getByText(`만든 시각: ${after}`)).toBeVisible();
@@ -375,9 +508,9 @@ describe('SessionsClient', () => {
     expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
 
     await advance(18 * 60_000);
-    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
     expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
-    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
 
     const callsAfter = mocks.getFeedback.mock.calls.length;
     await advance(60_000);
@@ -394,10 +527,10 @@ describe('SessionsClient', () => {
 
     await advance(118_000);
     await advance(18 * 60_000);
-    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
+    expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
     expect(screen.getByText('호흡 압력을 먼저 안정화하세요.')).toBeVisible();
 
-    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
     await advance(0);
     expect(mocks.enqueueFeedback).toHaveBeenLastCalledWith('session-1', true);
   });
@@ -446,8 +579,8 @@ describe('SessionsClient', () => {
     await advance(120_000);
     await advance(18 * 60_000);
     await select('session-1');
-    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
-    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+    expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
     expect(mocks.enqueueFeedback.mock.calls).toEqual([
       ['session-1', true],
       ['session-2', true],
@@ -505,11 +638,12 @@ describe('SessionsClient', () => {
     expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
     expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
 
-    const callsBefore = mocks.getFeedback.mock.calls.length;
+    const callsBefore = mocks.getFeedbackRequest.mock.calls.length;
     await advance(10_000);
-    expect(mocks.getFeedback.mock.calls.length - callsBefore).toBe(5);
+    expect(mocks.getFeedbackRequest.mock.calls.length - callsBefore).toBe(5);
 
     mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+    finishRequest();
     await advance(2_100);
     expect(screen.getByText('새 본문')).toBeVisible();
     expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
@@ -519,6 +653,7 @@ describe('SessionsClient', () => {
   it('shows feedback that arrived while the user was on another page', async () => {
     const comeBack = await openSessionThenLeave();
     mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+    finishRequest();
     await advance(30_000);
     await comeBack();
     expect(screen.getByText('새 본문')).toBeVisible();
@@ -532,7 +667,7 @@ describe('SessionsClient', () => {
 
   it.each([
     [3 * 60_000, /아직 처리 중입니다/, '피드백 생성 중...'],
-    [21 * 60_000, /자동 확인을 멈췄습니다/, '피드백 생성'],
+    [21 * 60_000, /응답이 없습니다/, '다시 시도'],
   ])('catches up on the time spent on another page (%i ms)', async (away, notice, button) => {
     const comeBack = await openSessionThenLeave();
     await advance(away);
@@ -551,7 +686,7 @@ describe('SessionsClient', () => {
           new Promise((resolve, reject) => {
             settle = () =>
               outcome === 'accepted'
-                ? resolve({ entryId: 'entry-1', status: 'queued' })
+                ? resolve(acceptRequest())
                 : reject(new Error('요청을 넣지 못했습니다.'));
           }),
       );
@@ -564,7 +699,7 @@ describe('SessionsClient', () => {
         expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
       } else {
         expect(screen.getByText('요청을 넣지 못했습니다.')).toBeVisible();
-        expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
       }
     },
   );
@@ -635,6 +770,11 @@ describe('SessionsClient', () => {
     }
     vi.useFakeTimers();
     mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+    mocks.enqueueFeedback.mockImplementationOnce(() => {
+      const accepted = acceptRequest();
+      finishRequest();
+      return Promise.resolve(accepted);
+    });
     fireEvent.click(button);
     await advance(2_100);
     expect(screen.getByText('새 본문')).toBeVisible();
@@ -649,8 +789,8 @@ describe('SessionsClient', () => {
     expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
 
     await advance(60_000);
-    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
-    expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+    expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
   });
 
   it.each([
@@ -659,7 +799,7 @@ describe('SessionsClient', () => {
     ['accepted', 'rejected'],
     ['rejected', 'rejected'],
   ])('ignores a first request %s late, after a retry was %s', async (first, retry) => {
-    const accepted = { entryId: 'entry-1', status: 'queued' };
+    const accepted = { entryId: 'entry-1', requestId: 'request-old', status: 'queued' };
     let settleFirst: () => void = () => undefined;
     mocks.enqueueFeedback.mockImplementationOnce(
       () =>
@@ -674,7 +814,7 @@ describe('SessionsClient', () => {
     if (retry === 'rejected') {
       mocks.enqueueFeedback.mockRejectedValueOnce(new Error('다시 요청 실패'));
     }
-    fireEvent.click(screen.getByRole('button', { name: '피드백 생성' }));
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }));
     await advance(10);
     await advance(130_000);
     const showsRetry = () => {
@@ -684,7 +824,7 @@ describe('SessionsClient', () => {
         expect(screen.getByRole('button', { name: '피드백 생성 중...' })).toBeDisabled();
       } else {
         expect(screen.getByText('다시 요청 실패')).toBeVisible();
-        expect(screen.getByRole('button', { name: '피드백 생성' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
       }
     };
     showsRetry();
@@ -695,13 +835,14 @@ describe('SessionsClient', () => {
 
     if (retry === 'accepted') {
       mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+      finishRequest();
       await advance(15_100);
       expect(screen.getByText('새 본문')).toBeVisible();
     }
   });
 
   it.each(['accepted', 'rejected'])(
-    'finishes when new feedback arrives before the request is %s',
+    'finishes when the server reports success before the POST is %s',
     async (outcome) => {
       let settle: () => void = () => undefined;
       mocks.enqueueFeedback.mockImplementationOnce(
@@ -709,12 +850,13 @@ describe('SessionsClient', () => {
           new Promise((resolve, reject) => {
             settle = () =>
               outcome === 'accepted'
-                ? resolve({ entryId: 'entry-1', status: 'queued' })
+                ? resolve({ entryId: 'entry-1', requestId: 'request-1', status: 'queued' })
                 : reject(new Error('늦은 실패'));
           }),
       );
       const comeBack = await openSessionThenLeave();
       mocks.getFeedback.mockResolvedValue({ ...feedback, body: '새 본문', id: 'feedback-2' });
+      finishRequest();
       await advance(30_000);
       await comeBack();
       const showsResult = () => {
@@ -734,16 +876,18 @@ describe('SessionsClient', () => {
     mocks.enqueueFeedback.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          accept = () => resolve({ entryId: 'entry-1', status: 'queued' });
+          accept = () => resolve(acceptRequest());
         }),
     );
     const comeBack = await openSessionThenLeave();
     await advance(20 * 60_000);
     await comeBack();
-    expect(screen.getByText(/자동 확인을 멈췄습니다/)).toBeVisible();
-    accept();
+    expect(screen.getByText(/응답이 없습니다/)).toBeVisible();
+    await act(async () => {
+      accept();
+    });
     await advance(10);
-    expect(screen.queryByText(/자동 확인을 멈췄습니다/)).toBeNull();
+    expect(screen.queryByText(/응답이 없습니다/)).toBeNull();
     expect(screen.getByText(/새 피드백을 만드는 중입니다/)).toBeVisible();
   });
 

@@ -23,11 +23,13 @@ import {
 import {
   enqueueFeedback,
   getFeedback,
+  getFeedbackRequest,
   isExpiredUpload,
   shouldPollSessions,
   uploadAudioFile,
 } from '../../lib/sessions';
 import {
+  type FeedbackRequestResponse,
   type FeedbackResponse,
   type SessionPageResponse,
   type SessionResponse,
@@ -45,9 +47,8 @@ const METRIC_ROWS = [
   ['voicedFrameCount', 'voiced_frame_count'],
 ] as const;
 const FEEDBACK_SLOW_MS = 2 * 60_000;
-// The RAG worker gives up on a failing job after about 15 minutes, or later when
-// jobs queue up behind it. The API does not report that, so the client stops here.
 const FEEDBACK_GIVE_UP_MS = 20 * 60_000;
+const FEEDBACK_NO_RESPONSE = '응답이 없습니다. 잠시 뒤 다시 시도해 주세요.';
 
 export function SessionsClient() {
   const router = useRouter();
@@ -58,6 +59,7 @@ export function SessionsClient() {
   const [uploadedSessionId, setUploadedSessionId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [feedbackClock, setFeedbackClock] = useState(Date.now);
   const [feedbackRequests, setFeedbackRequests] = useFeedbackRequests();
   // A fresh upload outranks the URL: every list entry is a `?id=` link, so once
   // the user has opened any session the param would otherwise pin the detail
@@ -88,63 +90,99 @@ export function SessionsClient() {
   // session can expire without a server-side status update.
   const sessionNow = Math.max(Date.now(), sessionsQuery.dataUpdatedAt);
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
-  const feedbackRequest = selected === null ? undefined : feedbackRequests[selected.id];
-  const feedbackQuery = useQuery({
-    enabled:
-      status === 'authenticated' &&
-      selected?.status === 'analyzed' &&
-      selected.weaknessFlags.length > 0,
-    queryFn: () => getFeedback(selected?.id ?? ''),
-    queryKey: ['feedback', selected?.id],
+  const feedbackSessionId = selected?.id;
+  const feedbackEnabled =
+    status === 'authenticated' &&
+    selected?.status === 'analyzed' &&
+    selected.weaknessFlags.length > 0;
+  const submission =
+    feedbackSessionId === undefined ? undefined : feedbackRequests[feedbackSessionId];
+  const submissionId = submission?.id;
+  const submissionPhase = submission?.phase;
+  const requestQuery = useQuery({
+    enabled: feedbackEnabled,
+    queryFn: () => getFeedbackRequest(feedbackSessionId ?? ''),
+    queryKey: ['feedback-request', feedbackSessionId],
     refetchInterval: (query) => {
-      if (
-        !isAwaitingFeedback(feedbackRequest) ||
-        isNewFeedback(query.state.data, feedbackRequest.previous)
-      ) {
-        return false;
+      const now = Date.now();
+      const startedAt = activeRequestStart(query.state.data);
+      if (startedAt !== null && now < startedAt + FEEDBACK_GIVE_UP_MS) {
+        return now < startedAt + FEEDBACK_SLOW_MS ? 2_000 : 15_000;
       }
-      return feedbackRequest.phase === 'slow' ? 15_000 : 2_000;
+      return submission !== undefined &&
+        submission.error === null &&
+        !hasObservedRequest(submission, query.state.data) &&
+        now < submission.requestedAt + FEEDBACK_GIVE_UP_MS
+        ? 2_000
+        : false;
     },
-    // Otherwise a hidden tab stops checking but still reaches the give-up timer.
     refetchIntervalInBackground: true,
   });
+  const feedbackQuery = useQuery({
+    enabled: feedbackEnabled,
+    queryFn: () => getFeedback(feedbackSessionId ?? ''),
+    queryKey: ['feedback', feedbackSessionId],
+  });
 
-  const feedbackArrived =
-    feedbackRequest !== undefined && isNewFeedback(feedbackQuery.data, feedbackRequest.previous);
+  const latestRequest = requestQuery.data;
+  const succeededRequestId = latestRequest?.status === 'succeeded' ? latestRequest.id : undefined;
+  const updatedSinceSubmit = hasObservedRequest(submission, latestRequest);
+  const awaitingSubmission =
+    submission !== undefined && submission.error === null && !updatedSinceSubmit;
+  const now = Math.max(sessionNow, feedbackClock, requestQuery.dataUpdatedAt);
+  const startedAt = activeRequestStart(latestRequest);
+  const requestDeadline = startedAt === null ? null : startedAt + FEEDBACK_GIVE_UP_MS;
+  const submissionDeadline = awaitingSubmission
+    ? submission.requestedAt + FEEDBACK_GIVE_UP_MS
+    : null;
+  const queueingFeedback = submissionDeadline !== null && now < submissionDeadline;
+  const feedbackQueued = requestDeadline !== null && now < requestDeadline;
+  const feedbackSlow = startedAt !== null && now >= startedAt + FEEDBACK_SLOW_MS;
+  const timedOut =
+    (requestDeadline !== null && now >= requestDeadline) ||
+    (submissionDeadline !== null && now >= submissionDeadline);
+  const localError = updatedSinceSubmit ? null : (submission?.error ?? null);
+  const requestError =
+    latestRequest?.status === 'failed' ? feedbackFailureMessage(latestRequest.failureReason) : null;
+  const failure = queueingFeedback
+    ? null
+    : (localError ?? (timedOut ? FEEDBACK_NO_RESPONSE : requestError));
+  const visibleFeedback =
+    feedbackQuery.data ?? (succeededRequestId === undefined ? submission?.previous : undefined);
 
   useEffect(() => {
-    if (feedbackArrived && selected !== null) {
-      setFeedbackRequests((current) =>
-        Object.fromEntries(Object.entries(current).filter(([id]) => id !== selected.id)),
+    if (feedbackEnabled && submissionId !== undefined) {
+      const queryKey = ['feedback-request', feedbackSessionId];
+      // Refresh after the POST settles, even if the last status check hung.
+      void queryClient
+        .cancelQueries({ queryKey })
+        .then(() => queryClient.invalidateQueries({ queryKey }));
+    }
+  }, [feedbackEnabled, feedbackSessionId, queryClient, submissionId, submissionPhase]);
+
+  useEffect(() => {
+    if (feedbackEnabled && succeededRequestId !== undefined) {
+      const queryKey = ['feedback', feedbackSessionId];
+      void queryClient
+        .cancelQueries({ queryKey })
+        .then(() => queryClient.invalidateQueries({ queryKey }));
+    }
+  }, [feedbackEnabled, feedbackSessionId, queryClient, succeededRequestId]);
+
+  const nextDeadline = Math.min(
+    queueingFeedback ? submissionDeadline : Infinity,
+    feedbackQueued ? requestDeadline : Infinity,
+    startedAt !== null && !feedbackSlow ? startedAt + FEEDBACK_SLOW_MS : Infinity,
+  );
+  useEffect(() => {
+    if (Number.isFinite(nextDeadline)) {
+      const timer = window.setTimeout(
+        () => setFeedbackClock(Date.now()),
+        Math.max(0, nextDeadline - Date.now()),
       );
+      return () => window.clearTimeout(timer);
     }
-  }, [feedbackArrived, selected?.id]);
-
-  // Runs for every waiting session, not only the one on screen.
-  useEffect(() => {
-    const deadlines = Object.values(feedbackRequests).filter(hasDeadline).map(nextDeadline);
-    if (deadlines.length === 0) {
-      return;
-    }
-    const timer = window.setTimeout(
-      () => {
-        // Read the clock here: state updaters must stay pure, and StrictMode
-        // invokes them twice.
-        const now = Date.now();
-        setFeedbackRequests((current) =>
-          Object.fromEntries(
-            Object.entries(current).map(([id, request]) => [
-              id,
-              advanceFeedbackRequest(request, now),
-            ]),
-          ),
-        );
-      },
-      Math.max(0, Math.min(...deadlines) - Date.now()),
-    );
-
-    return () => window.clearTimeout(timer);
-  }, [feedbackRequests]);
+  }, [nextDeadline]);
 
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -209,40 +247,35 @@ export function SessionsClient() {
     }
 
     const sessionId = selected.id;
-    const previous = feedbackQuery.data ?? feedbackRequest?.previous ?? null;
+    const previous = visibleFeedback ?? null;
     const id = Symbol();
-    const requestedAt = Date.now();
+    const sending = {
+      error: null,
+      id,
+      phase: 'sending' as const,
+      previous,
+      previousRequestId: latestRequest === undefined ? undefined : (latestRequest?.id ?? null),
+      requestedAt: Date.now(),
+    };
     setFeedbackRequests((current) => ({
       ...current,
-      [sessionId]: { error: null, id, phase: 'sending', previous, requestedAt },
+      [sessionId]: sending,
     }));
-    // The user can ask again after twenty minutes without a reply, so ignore a
-    // reply once a newer request has replaced this one.
-    const settle = (phase: 'waiting' | 'failed', error: string | null = null) => {
-      const settledAt = Date.now();
+    const settle = (error: string | null, acceptedRequestId?: string) => {
       setFeedbackRequests((current) =>
         current[sessionId]?.id === id
-          ? { ...current, [sessionId]: { error, id, phase, previous, requestedAt: settledAt } }
+          ? { ...current, [sessionId]: { ...sending, acceptedRequestId, error, phase: 'settled' } }
           : current,
       );
     };
-    // Replace a check that is already running: polling would wait for it forever
-    // if it hangs. Do this now, not after the reply, which may arrive after the
-    // user logged out and in again.
-    const queryKey = ['feedback', sessionId];
-    void queryClient
-      .cancelQueries({ queryKey })
-      .then(() => queryClient.invalidateQueries({ queryKey }));
     try {
       // Without force the RAG worker returns the cached grounded feedback for an
       // unchanged flags hash, so re-requesting an existing result is a no-op.
-      await enqueueFeedback(sessionId, previous !== null);
+      const queued = await enqueueFeedback(sessionId, previous !== null);
+      settle(null, queued.requestId);
     } catch (error) {
-      settle('failed', error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
-      return;
+      settle(error instanceof Error ? error.message : '피드백 요청에 실패했습니다.');
     }
-    // Polling starts from this state.
-    settle('waiting');
   }
 
   if (status === 'loading') {
@@ -328,15 +361,17 @@ export function SessionsClient() {
             <p className="muted">목록에서 세션을 선택하거나 새 음원을 업로드하세요.</p>
           ) : (
             <SessionDetail
-              feedback={feedbackQuery.data ?? feedbackRequest?.previous}
+              feedback={visibleFeedback}
               feedbackError={
-                feedbackRequest?.error ??
+                failure ??
                 (feedbackQuery.error instanceof Error ? feedbackQuery.error.message : null)
               }
-              feedbackQueued={isAwaitingFeedback(feedbackRequest) && !feedbackArrived}
-              feedbackSlow={feedbackRequest?.phase === 'slow'}
+              feedbackQueued={feedbackQueued}
+              feedbackRetrying={feedbackQueued && latestRequest?.status === 'retrying'}
+              feedbackSlow={feedbackSlow}
               onFeedbackRequest={() => void handleFeedbackRequest()}
-              queueingFeedback={feedbackRequest?.phase === 'sending'}
+              queueingFeedback={queueingFeedback}
+              retryFeedback={failure !== null}
               session={selected}
               sessionNow={sessionNow}
             />
@@ -351,18 +386,22 @@ function SessionDetail({
   feedback,
   feedbackError,
   feedbackQueued,
+  feedbackRetrying,
   feedbackSlow,
   onFeedbackRequest,
   queueingFeedback,
+  retryFeedback,
   session,
   sessionNow,
 }: {
   feedback: FeedbackResponse | null | undefined;
   feedbackError: string | null;
   feedbackQueued: boolean;
+  feedbackRetrying: boolean;
   feedbackSlow: boolean;
   onFeedbackRequest: () => void;
   queueingFeedback: boolean;
+  retryFeedback: boolean;
   session: SessionResponse;
   sessionNow: number;
 }) {
@@ -444,7 +483,13 @@ function SessionDetail({
               onClick={() => void onFeedbackRequest()}
               type="button"
             >
-              {queueingFeedback || feedbackQueued ? '피드백 생성 중...' : '피드백 생성'}
+              {feedbackRetrying
+                ? '피드백 다시 시도 중...'
+                : queueingFeedback || feedbackQueued
+                  ? '피드백 생성 중...'
+                  : retryFeedback
+                    ? '다시 시도'
+                    : '피드백 생성'}
             </button>
           </div>
           {feedbackError !== null ? <p className="error">{feedbackError}</p> : null}
@@ -506,43 +551,41 @@ function FeedbackCard({ feedback }: { feedback: FeedbackResponse }) {
   );
 }
 
-// The worker replaces the row when it regenerates, so the id always changes. Until
-// then the API keeps returning the previous feedback.
-function isNewFeedback(
-  feedback: FeedbackResponse | null | undefined,
-  previous: FeedbackResponse | null,
+function activeRequestStart(request: FeedbackRequestResponse | null | undefined): number | null {
+  switch (request?.status) {
+    case 'queued':
+      return Date.parse(request.createdAt);
+    case 'retrying':
+      return Date.parse(request.updatedAt);
+    default:
+      return null;
+  }
+}
+
+function hasObservedRequest(
+  submission: FeedbackRequest | undefined,
+  request: FeedbackRequestResponse | null | undefined,
 ): boolean {
-  return feedback !== null && feedback !== undefined && feedback.id !== previous?.id;
-}
-
-function isAwaitingFeedback(request: FeedbackRequest | undefined): request is FeedbackRequest {
-  return request?.phase === 'waiting' || request?.phase === 'slow';
-}
-
-// A request without a reply also expires. Otherwise the button would stay disabled.
-function hasDeadline(request: FeedbackRequest): boolean {
-  return request.phase === 'sending' || isAwaitingFeedback(request);
-}
-
-function nextDeadline(request: FeedbackRequest): number {
   return (
-    request.requestedAt + (request.phase === 'waiting' ? FEEDBACK_SLOW_MS : FEEDBACK_GIVE_UP_MS)
+    submission !== undefined &&
+    request !== undefined &&
+    request !== null &&
+    (request.id === submission.acceptedRequestId ||
+      (submission.previousRequestId !== undefined && request.id !== submission.previousRequestId))
   );
 }
 
-function advanceFeedbackRequest(request: FeedbackRequest, now: number): FeedbackRequest {
-  if (!hasDeadline(request) || now < nextDeadline(request)) {
-    return request;
+function feedbackFailureMessage(reason: string | null): string {
+  switch (reason) {
+    case 'model_not_found':
+      return '피드백 생성 모델을 찾을 수 없습니다.';
+    case 'invalid_response':
+      return '피드백 모델의 응답을 처리할 수 없습니다.';
+    case 'max_retries_exceeded':
+      return '여러 번 시도했지만 피드백을 생성하지 못했습니다.';
+    case 'enqueue_failed':
+      return '피드백 생성 요청을 등록하지 못했습니다.';
+    default:
+      return '피드백 생성에 실패했습니다.';
   }
-  if (now < request.requestedAt + FEEDBACK_GIVE_UP_MS) {
-    return { ...request, phase: 'slow' };
-  }
-  return {
-    ...request,
-    error:
-      request.previous === null
-        ? '아직 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 없으면 다시 요청해 주세요.'
-        : '아직 새 결과가 없어 자동 확인을 멈췄습니다. 잠시 뒤 새로고침해도 그대로면 다시 요청해 주세요.',
-    phase: 'stopped',
-  };
 }

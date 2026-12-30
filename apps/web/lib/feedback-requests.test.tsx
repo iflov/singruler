@@ -19,8 +19,9 @@ function Probe() {
       'session-1': {
         error: null,
         id: Symbol(),
-        phase: 'waiting',
+        phase: 'sending',
         previous: null,
+        previousRequestId: null,
         requestedAt: 0,
       },
     }));

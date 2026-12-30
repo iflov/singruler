@@ -9,10 +9,11 @@ export interface FeedbackRequest {
   error: string | null;
   // One per click, so a late reply to an earlier click can be told apart.
   id: symbol;
-  phase: 'sending' | 'waiting' | 'slow' | 'stopped' | 'failed';
-  // What the page showed when the user asked. It stays on screen until a
-  // feedback with another id arrives.
+  phase: 'sending' | 'settled';
+  // Keep the displayed feedback available while a regeneration is in flight.
   previous: FeedbackResponse | null;
+  previousRequestId: string | null | undefined;
+  acceptedRequestId?: string;
   requestedAt: number;
 }
 
@@ -24,7 +25,7 @@ const FeedbackRequestsContext = createContext<
   readonly [FeedbackRequests, UpdateFeedbackRequests] | null
 >(null);
 
-/** Keeps pending requests while the user visits other pages. A reload loses them. */
+/** Keeps local submissions while the user visits other pages. The API owns job status. */
 export function FeedbackRequestsProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const userId = user?.id ?? null;

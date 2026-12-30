@@ -1,6 +1,7 @@
 import { apiFetch } from './api';
 import type {
   FeedbackQueuedResponse,
+  FeedbackRequestResponse,
   FeedbackResponse,
   SessionResponse,
   UploadUrlResponse,
@@ -121,6 +122,10 @@ export async function uploadAudioFile(
 
 export function getFeedback(sessionId: string): Promise<FeedbackResponse | null> {
   return apiFetch<FeedbackResponse | null>(`/v1/sessions/${sessionId}/feedback`);
+}
+
+export function getFeedbackRequest(sessionId: string): Promise<FeedbackRequestResponse | null> {
+  return apiFetch<FeedbackRequestResponse | null>(`/v1/sessions/${sessionId}/feedback/request`);
 }
 
 /**

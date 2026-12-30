@@ -93,7 +93,16 @@ export interface FeedbackResponse {
 
 export interface FeedbackQueuedResponse {
   entryId: string;
+  requestId: string;
   status: 'queued';
+}
+
+export interface FeedbackRequestResponse {
+  createdAt: string;
+  failureReason: string | null;
+  id: string;
+  status: 'queued' | 'retrying' | 'succeeded' | 'failed';
+  updatedAt: string;
 }
 
 export interface TrendPoint {
