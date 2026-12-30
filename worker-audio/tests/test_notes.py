@@ -79,6 +79,29 @@ def test_regular_vibrato_is_a_stable_held_note(rate_hz: float, extent_cents: flo
     assert "unstable_pitch" not in tags(metrics)
 
 
+@pytest.mark.parametrize(
+    "cents",
+    [
+        np.zeros(3 * SAMPLE_RATE),
+        wave(5.5, 50.0, 3.0),
+        wave(5.5, 150.0, 3.0),
+        melody([0, 0, 0], 2.0) + np.repeat([0.0, 30.0, -30.0], 2 * SAMPLE_RATE),
+    ],
+    ids=["steady", "vibrato", "wide_vibrato", "repeated_with_drift"],
+)
+def test_one_note_exercise_does_not_judge_the_range(cents: np.ndarray) -> None:
+    assert "narrow_range" not in tags(sing(cents))
+
+
+@pytest.mark.parametrize(
+    ("semitones", "narrow"),
+    [([0, 2, 0, 2], True), ([0, 2, 3, 2, 0], True), ([0, 2, 4, 5, 7], False)],
+    ids=["2_semitones", "3_semitones", "7_semitones"],
+)
+def test_melody_range_is_judged(semitones: list[int], narrow: bool) -> None:
+    assert ("narrow_range" in tags(sing(melody(semitones, 0.6)))) is narrow
+
+
 @pytest.mark.parametrize("duration_s", [1.0, 3.0])
 def test_glide_is_neither_a_long_note_nor_unstable(duration_s: float) -> None:
     metrics = sing(1200.0 * seconds(duration_s) / duration_s)

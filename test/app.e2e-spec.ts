@@ -99,7 +99,11 @@ function getRefreshCookiePair(response: HeaderResponse): string {
   return refreshCookie.split(';')[0] ?? refreshCookie;
 }
 
-function createSineWavBuffer(durationS = 1, sampleRate = 16_000): Buffer {
+function createSineWavBuffer(
+  durationS = 1,
+  sampleRate = 16_000,
+  frequencyAt: (second: number) => number = () => 440,
+): Buffer {
   const sampleCount = Math.floor(durationS * sampleRate);
   const dataSize = sampleCount * 2;
   const buffer = Buffer.alloc(44 + dataSize);
@@ -118,8 +122,10 @@ function createSineWavBuffer(durationS = 1, sampleRate = 16_000): Buffer {
   buffer.write('data', 36);
   buffer.writeUInt32LE(dataSize, 40);
 
+  let phase = 0;
   for (let index = 0; index < sampleCount; index += 1) {
-    const sample = Math.sin((2 * Math.PI * 440 * index) / sampleRate) * 0.5;
+    const sample = Math.sin(phase) * 0.5;
+    phase += (2 * Math.PI * frequencyAt(index / sampleRate)) / sampleRate;
     buffer.writeInt16LE(Math.round(sample * 32767), 44 + index * 2);
   }
 
@@ -1254,19 +1260,8 @@ describe('AppController (e2e)', () => {
     expect(getResponse.body.data.metric.longestSustainS).toBeLessThanOrEqual(3);
     expect(getResponse.body.data.metric.dynamicRangeSt).toBeLessThanOrEqual(1);
     expect(getResponse.body.data.metric.voicedFrameCount).toBeGreaterThan(0);
-    expect(Array.isArray(getResponse.body.data.weaknessFlags)).toBe(true);
-    expect(getResponse.body.data.weaknessFlags).toHaveLength(1);
-    expect(getResponse.body.data.weaknessFlags[0]).toMatchObject({
-      evidence: {
-        analyzer_version: 'pyin-2',
-        comparator: '<',
-        metric: 'dynamic_range_st',
-        threshold: 4,
-      },
-      severity: 'warning',
-      tag: 'narrow_range',
-    });
-    expect(getResponse.body.data.weaknessFlags[0].evidence.observed).toBeLessThan(4);
+    // One held note is an exercise, so its range is not judged.
+    expect(getResponse.body.data.weaknessFlags).toEqual([]);
 
     const otherUserResponse = await request(baseUrl)
       .get(`/v1/sessions/${sessionId}`)
@@ -1339,7 +1334,10 @@ describe('AppController (e2e)', () => {
       uploadUrl: string;
     };
     const uploaded = await fetch(uploadUrl, {
-      body: new Uint8Array(createSineWavBuffer(2)),
+      // Two notes, three semitones apart.
+      body: new Uint8Array(
+        createSineWavBuffer(2.4, 16_000, (second) => (second < 1.2 ? 220 : 220 * 2 ** (3 / 12))),
+      ),
       headers: {
         'content-type': 'audio/wav',
         'x-goog-content-length-range': `1,${maxBytes}`,
@@ -1378,10 +1376,21 @@ describe('AppController (e2e)', () => {
     await redis.xadd(analysisStream, '*', 'sessionId', sessionId, 'objectKey', objectKey);
     const replay = await runWorkerOnce();
     expect(replay).toMatchObject({ code: 0, output: expect.stringContaining('Analyzed session') });
-    expect((await getSession()).body.data).toMatchObject({
-      failureReason: null,
-      status: 'analyzed',
-    });
+    const analyzed = (await getSession()).body.data;
+    expect(analyzed).toMatchObject({ failureReason: null, status: 'analyzed' });
+    expect(analyzed.weaknessFlags).toEqual([
+      expect.objectContaining({
+        evidence: {
+          analyzer_version: 'pyin-2',
+          comparator: '<',
+          metric: 'dynamic_range_st',
+          observed: expect.closeTo(3, 1),
+          threshold: 4,
+        },
+        severity: 'warning',
+        tag: 'narrow_range',
+      }),
+    ]);
   });
 
   it.each([false, true])(

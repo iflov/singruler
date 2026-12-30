@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from worker_audio.config import ANALYZER_VERSION
 from worker_audio.processor import AudioMetrics
 from worker_audio.rules import (
@@ -68,6 +70,16 @@ def test_narrow_range_warning() -> None:
     assert flags["narrow_range"].evidence["threshold"] == 4.0
     assert flags["narrow_range"].evidence["comparator"] == "<"
     assert isinstance(flags["narrow_range"].evidence["observed"], float)
+
+
+@pytest.mark.parametrize(
+    ("range_st", "flagged"),
+    [(0.0, False), (1.49, False), (1.51, True), (3.99, True), (4.01, False)],
+)
+def test_narrow_range_needs_a_melody(range_st: float, flagged: bool) -> None:
+    flags = by_tag(apply_rules(make_metrics(f0_min_hz=220.0, f0_max_hz=220.0 * 2 ** (range_st / 12))))
+
+    assert ("narrow_range" in flags) is flagged
 
 
 def test_none_f0_skips_narrow_range() -> None:

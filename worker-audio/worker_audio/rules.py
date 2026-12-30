@@ -13,6 +13,9 @@ Severity = Literal["warning", "critical"]
 THRESHOLD_UNSTABLE_PITCH_WARNING = 50.0
 THRESHOLD_UNSTABLE_PITCH_CRITICAL = 150.0
 THRESHOLD_NARROW_RANGE_ST = 4.0
+# One held or repeated note stays below this even with wide vibrato (1.3 semitones on
+# synthetic singing). It is an exercise, not a melody, so it says nothing about range.
+MIN_MELODY_RANGE_ST = 1.5
 THRESHOLD_SHORT_SUSTAIN_WARNING = 1.0
 THRESHOLD_SHORT_SUSTAIN_CRITICAL = 0.5
 MIN_RULE_VOICED_FRAMES = MIN_VOICED_FRAMES * 2
@@ -71,7 +74,7 @@ def _append_unstable_pitch(flags: list[WeaknessFlag], metrics: AudioMetrics) -> 
 
 def _append_narrow_range(flags: list[WeaknessFlag], metrics: AudioMetrics) -> None:
     observed = dynamic_range_st(metrics.f0_min_hz, metrics.f0_max_hz)
-    if observed is None:
+    if observed is None or observed < MIN_MELODY_RANGE_ST:
         return
 
     if observed < THRESHOLD_NARROW_RANGE_ST:
