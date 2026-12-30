@@ -28,6 +28,14 @@ export class SessionFeedbackController {
     return this.feedbackService.getLatestForSession(user.userId, sessionId);
   }
 
+  @Get('request')
+  async getLatestRequest(
+    @CurrentUser() user: JwtPrincipal,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) sessionId: string,
+  ) {
+    return this.feedbackService.getLatestRequest(user.userId, sessionId);
+  }
+
   @Post()
   @HttpCode(202)
   async enqueue(

@@ -5,6 +5,7 @@ import type { Repository } from 'typeorm';
 import type { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
 import type { Session } from '../sessions/entities/session.entity';
 import type { Feedback } from './entities/feedback.entity';
+import type { FeedbackRequest } from './entities/feedback-request.entity';
 import { FeedbackService } from './feedback.service';
 
 function createHarness(adminEmails = 'Admin@Example.com, second@example.com') {
@@ -13,6 +14,9 @@ function createHarness(adminEmails = 'Admin@Example.com, second@example.com') {
   };
   const feedback = {
     findOne: jest.fn(),
+  };
+  const requests = {
+    save: jest.fn().mockResolvedValue({ id: 'request-1' }),
   };
   const jobsProducer = {
     enqueueFeedback: jest.fn().mockResolvedValue('feedback-entry'),
@@ -24,6 +28,7 @@ function createHarness(adminEmails = 'Admin@Example.com, second@example.com') {
   const service = new FeedbackService(
     sessions as unknown as Repository<Session>,
     feedback as unknown as Repository<Feedback>,
+    requests as unknown as Repository<FeedbackRequest>,
     jobsProducer as unknown as SessionJobsProducer,
     configService as unknown as ConfigService,
   );
@@ -120,10 +125,12 @@ describe('FeedbackService', () => {
 
     await expect(service.enqueueFeedback('user-1', 'session-1', { force: true })).resolves.toEqual({
       entryId: 'feedback-entry',
+      requestId: 'request-1',
       status: 'queued',
     });
     expect(jobsProducer.enqueueFeedback).toHaveBeenCalledWith({
       force: true,
+      requestId: 'request-1',
       sessionId: 'session-1',
       userId: 'user-1',
     });

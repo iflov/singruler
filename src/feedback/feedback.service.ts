@@ -8,6 +8,7 @@ import { SessionJobsProducer } from '../infra/queue/session-jobs.producer';
 import { Session } from '../sessions/entities/session.entity';
 import { Feedback } from './entities/feedback.entity';
 import { FeedbackCitation } from './entities/feedback-citation.entity';
+import { FeedbackRequest } from './entities/feedback-request.entity';
 
 export interface CitationResponse {
   chunkId: string;
@@ -27,9 +28,21 @@ export interface FeedbackResponse {
   status: Feedback['status'];
 }
 
-export interface FeedbackQueuedResponse {
+export interface QueuedResponse {
   entryId: string;
   status: 'queued';
+}
+
+export interface FeedbackQueuedResponse extends QueuedResponse {
+  requestId: string;
+}
+
+export interface FeedbackRequestResponse {
+  createdAt: string;
+  failureReason: string | null;
+  id: string;
+  status: FeedbackRequest['status'];
+  updatedAt: string;
 }
 
 @Injectable()
@@ -39,6 +52,8 @@ export class FeedbackService {
     private readonly sessions: Repository<Session>,
     @InjectRepository(Feedback)
     private readonly feedback: Repository<Feedback>,
+    @InjectRepository(FeedbackRequest)
+    private readonly requests: Repository<FeedbackRequest>,
     private readonly jobsProducer: SessionJobsProducer,
     private readonly configService: ConfigService,
   ) {}
@@ -65,25 +80,53 @@ export class FeedbackService {
     return latest === null ? null : this.toFeedbackResponse(latest);
   }
 
+  async getLatestRequest(
+    userId: string,
+    sessionId: string,
+  ): Promise<FeedbackRequestResponse | null> {
+    await this.assertOwnedSession(userId, sessionId);
+    const latest = await this.requests.findOne({
+      order: { createdAt: 'DESC', id: 'DESC' },
+      where: { sessionId },
+    });
+    if (latest === null) {
+      return null;
+    }
+    return {
+      createdAt: toIsoString(latest.createdAt),
+      failureReason: latest.failureReason,
+      id: latest.id,
+      status: latest.status,
+      updatedAt: toIsoString(latest.updatedAt),
+    };
+  }
+
   async enqueueFeedback(
     userId: string,
     sessionId: string,
     options: { force?: boolean } = {},
   ): Promise<FeedbackQueuedResponse> {
     await this.assertOwnedSession(userId, sessionId);
-    const entryId = await this.jobsProducer.enqueueFeedback({
-      force: options.force === true,
-      sessionId,
-      userId,
-    });
-
-    return {
-      entryId,
-      status: 'queued',
-    };
+    const { id: requestId } = await this.requests.save({ sessionId, status: 'queued' });
+    try {
+      const entryId = await this.jobsProducer.enqueueFeedback({
+        force: options.force === true,
+        requestId,
+        sessionId,
+        userId,
+      });
+      return { entryId, requestId, status: 'queued' };
+    } catch (error) {
+      // A lost Redis reply can look like a failed XADD after a worker has already consumed it.
+      await this.requests.update(
+        { id: requestId, sessionId, status: 'queued' },
+        { failureReason: 'enqueue_failed', status: 'failed' },
+      );
+      throw error;
+    }
   }
 
-  async enqueueReindex(userId: string, email: string): Promise<FeedbackQueuedResponse> {
+  async enqueueReindex(userId: string, email: string): Promise<QueuedResponse> {
     this.assertKbAdmin(email);
     const entryId = await this.jobsProducer.enqueueReindex({ userId });
 

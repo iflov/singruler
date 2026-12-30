@@ -6,14 +6,19 @@ from functools import partial
 from typing import Mapping
 import multiprocessing
 import os
+from urllib.error import URLError
 from uuid import uuid4
 
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 import pytest
 from redis import Redis
 
 from worker_rag.__main__ import ensure_consumer_group, process_message, process_pending
 from worker_rag.config import EMBEDDING_DIM, GENERATION_MODEL, WorkerConfig
-from worker_rag.models import PermanentJobError
+from worker_rag.dlq import requeue
+from worker_rag.models import FeedbackResult, PermanentJobError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -206,6 +211,26 @@ def test_process_pending_moves_exhausted_messages_to_dlq(
     ]
 
 
+def test_exhausted_job_stays_pending_when_request_status_cannot_be_recorded(monkeypatch):
+    fields = {
+        "type": "feedback",
+        "requestId": str(uuid4()),
+        "sessionId": str(uuid4()),
+        "userId": str(uuid4()),
+    }
+    redis = FakeRedis(messages=[("1782379900000-1", fields)], delivery_count=4)
+
+    def unavailable(*_args, **_kwargs):
+        raise psycopg.OperationalError("test database unavailable")
+
+    monkeypatch.setattr(psycopg, "connect", unavailable)
+
+    assert process_pending(redis, replace(make_config(), worker_once=False)) == 1
+    assert redis.dlq_entries == []
+    assert redis.acked == []
+    assert redis.deleted == []
+
+
 def test_process_pending_ignores_empty_reclaim_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -258,6 +283,197 @@ def enqueue_and_read(client, config, *, user_id="user-id"):
     result = client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
     assert result == [[config.stream, [(job_id, fields)]]]
     return job_id, fields
+
+
+@pytest.fixture
+def tracked_job(queued_redis):
+    dsn = os.getenv("PG_DSN")
+    if not dsn:
+        pytest.skip("PG_DSN is required for real Postgres tests")
+    client, config = queued_redis
+    schema = sql.Identifier(f"srt23_{uuid4().hex}")
+    scoped_dsn = make_conninfo(dsn, options=f"-c search_path={schema.as_string()}")
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        try:
+            with psycopg.connect(scoped_dsn) as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE feedback_requests (
+                        id uuid PRIMARY KEY, session_id uuid NOT NULL,
+                        status varchar(16) NOT NULL DEFAULT 'queued',
+                        failure_reason varchar(32),
+                        created_at timestamptz NOT NULL DEFAULT now(),
+                        updated_at timestamptz NOT NULL DEFAULT now()
+                    )
+                    """
+                )
+            config = replace(config, pg_dsn=scoped_dsn)
+            fields = {
+                "type": "feedback",
+                "requestId": str(uuid4()),
+                "sessionId": str(uuid4()),
+                "userId": str(uuid4()),
+            }
+            insert_request(config, fields["requestId"], fields["sessionId"])
+            job_id = client.xadd(config.stream, fields)
+            assert client.xreadgroup(config.group, config.consumer, {config.stream: ">"}) == [
+                [config.stream, [(job_id, fields)]]
+            ]
+            yield client, config, job_id, fields
+        finally:
+            admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+
+def insert_request(config, request_id, session_id):
+    with psycopg.connect(config.pg_dsn) as conn:
+        conn.execute(
+            "INSERT INTO feedback_requests (id, session_id) VALUES (%s, %s)",
+            (request_id, session_id),
+        )
+
+
+def request_state(config, request_id):
+    with psycopg.connect(config.pg_dsn) as conn:
+        return conn.execute(
+            "SELECT status, failure_reason, updated_at FROM feedback_requests WHERE id = %s",
+            (request_id,),
+        ).fetchone()
+
+
+def report_provider_failure(monkeypatch, error):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr("worker_rag.__main__.generate_feedback", fail)
+
+
+@pytest.mark.parametrize("reason", ["model_not_found", "invalid_response"])
+def test_tracked_permanent_error_is_visible_after_first_delivery(tracked_job, monkeypatch, reason):
+    client, config, job_id, fields = tracked_job
+    report_provider_failure(monkeypatch, PermanentJobError("internal provider output", reason=reason))
+
+    process_message(client, config, job_id, fields)
+
+    assert request_state(config, fields["requestId"])[:2] == ("failed", reason)
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    [(dlq_id, _)] = client.xrange(config.dlq_stream)
+    assert requeue(client, config, dlq_id) is not None
+    report_provider_success(monkeypatch)
+    [[_, [(replayed_id, replayed_fields)]]] = client.xreadgroup(
+        config.group, config.consumer, {config.stream: ">"}, count=1
+    )
+    process_message(client, config, replayed_id, replayed_fields)
+    assert request_state(config, fields["requestId"])[:2] == ("succeeded", None)
+
+
+def report_provider_success(monkeypatch):
+    monkeypatch.setattr(
+        "worker_rag.__main__.generate_feedback",
+        lambda _config, session_id, **_: FeedbackResult(
+            "feedback-id", session_id, "result", GENERATION_MODEL, "grounded", "hash", [],
+        ),
+    )
+
+
+@pytest.mark.parametrize("recovers", [False, True])
+def test_tracked_connection_failure_renews_retrying_until_exhaustion_or_success(
+    tracked_job, monkeypatch, recovers,
+):
+    client, config, job_id, fields = tracked_job
+    request_id = fields["requestId"]
+    previous_time = request_state(config, request_id)[2]
+    report_provider_failure(monkeypatch, URLError(ConnectionRefusedError("test model unavailable")))
+
+    process_message(client, config, job_id, fields)
+    status, reason, first_failure = request_state(config, request_id)
+    assert (status, reason) == ("retrying", None)
+    assert first_failure > previous_time
+    assert process_pending(client, config) == 1
+    status, reason, second_failure = request_state(config, request_id)
+    assert (status, reason) == ("retrying", None)
+    assert second_failure > first_failure
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+
+    if recovers:
+        report_provider_success(monkeypatch)
+    assert process_pending(client, config) == 1
+    if not recovers:
+        assert process_pending(client, config) == 1
+    assert request_state(config, request_id)[:2] == (
+        ("succeeded", None) if recovers else ("failed", "max_retries_exceeded")
+    )
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert client.xlen(config.dlq_stream) == (0 if recovers else 1)
+
+
+def test_exhausted_job_moves_to_dlq_only_after_the_database_recovers(tracked_job):
+    client, config, job_id, fields = tracked_job
+    config = replace(config, max_retries=1)
+    broken = replace(config, pg_dsn=make_conninfo(config.pg_dsn, options="-c search_path=pg_catalog"))
+
+    assert process_pending(client, broken) == 1
+    assert client.xrange(config.stream) == [(job_id, fields)]
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+    assert client.xlen(config.dlq_stream) == 0
+    assert request_state(config, fields["requestId"])[:2] == ("queued", None)
+
+    assert process_pending(client, config) == 1
+    assert request_state(config, fields["requestId"])[:2] == ("failed", "max_retries_exceeded")
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert client.xrange(config.stream) == []
+    assert client.xlen(config.dlq_stream) == 1
+
+
+def test_success_is_not_acknowledged_until_status_can_be_committed(tracked_job, monkeypatch):
+    client, config, job_id, fields = tracked_job
+    broken = replace(config, pg_dsn=make_conninfo(config.pg_dsn, options="-c search_path=pg_catalog"))
+    report_provider_success(monkeypatch)
+
+    process_message(client, broken, job_id, fields)
+    assert client.xrange(config.stream) == [(job_id, fields)]
+    assert client.xpending(config.stream, config.group)["pending"] == 1
+    assert client.xlen(config.dlq_stream) == 0
+
+    assert process_pending(client, config) == 1
+    assert request_state(config, fields["requestId"])[:2] == ("succeeded", None)
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert client.xrange(config.stream) == []
+
+
+def test_late_worker_updates_are_scoped_and_cannot_overwrite_success(tracked_job, monkeypatch):
+    client, config, job_id, first = tracked_job
+    second_id = str(uuid4())
+    insert_request(config, second_id, first["sessionId"])
+    untouched = request_state(config, second_id)
+    report_provider_success(monkeypatch)
+
+    process_message(client, config, job_id, first)
+    assert request_state(config, first["requestId"])[:2] == ("succeeded", None)
+    assert request_state(config, second_id) == untouched
+
+    error = PermanentJobError("model missing", reason="model_not_found")
+    report_provider_failure(monkeypatch, error)
+    for fields in (first, {**first, "requestId": second_id, "sessionId": str(uuid4())}):
+        late_id = client.xadd(config.stream, fields)
+        client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+        process_message(client, config, late_id, fields)
+    assert request_state(config, first["requestId"])[:2] == ("succeeded", None)
+    assert request_state(config, second_id) == untouched
+
+
+def test_legacy_or_malformed_request_id_does_not_require_the_status_table(queued_redis, monkeypatch):
+    client, config = queued_redis
+    report_provider_success(monkeypatch)
+    for extra_fields in ({}, {"requestId": "not-a-uuid"}):
+        fields = {
+            "type": "feedback", "sessionId": str(uuid4()), "userId": str(uuid4()), **extra_fields,
+        }
+        job_id = client.xadd(config.stream, fields)
+        client.xreadgroup(config.group, config.consumer, {config.stream: ">"}, count=1)
+        process_message(client, config, job_id, fields)
+    assert client.xpending(config.stream, config.group)["pending"] == 0
+    assert client.xrange(config.stream) == []
 
 
 def stub_feedback(monkeypatch, *, cached=False):

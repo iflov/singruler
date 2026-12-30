@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
+from uuid import UUID
 
 from redis import Redis
 from redis.exceptions import ResponseError
 
 from .config import WorkerConfig, load_config
+from .db import PostgresRagStore
 from .models import JobOwnershipError, PermanentJobError
 from .pipeline import generate_feedback
 from .reindex import run as run_reindex
@@ -131,6 +133,31 @@ def acknowledge_and_delete(redis_client: Redis, config: WorkerConfig, message_id
         pipeline.execute()
 
 
+def record_request_status(
+    config: WorkerConfig,
+    fields: Mapping[str, str],
+    status: Literal["retrying", "succeeded", "failed"],
+    reason: str | None = None,
+) -> bool:
+    if fields.get("type") != "feedback" or "requestId" not in fields:
+        return True
+    try:
+        request_id = UUID(fields["requestId"])
+        session_id = UUID(fields.get("sessionId", ""))
+    except ValueError:
+        # Redis may contain old or malformed payloads.
+        return True
+
+    try:
+        PostgresRagStore(config).record_request_status(request_id, session_id, status, reason)
+    except Exception:
+        logger.exception(
+            "Could not record %s for feedback request %s; leaving job pending", status, request_id
+        )
+        return False
+    return True
+
+
 def move_to_dlq(
     redis_client: Redis,
     config: WorkerConfig,
@@ -138,7 +165,9 @@ def move_to_dlq(
     fields: Mapping[str, str],
     delivery_count: int,
     reason: str = "max_retries_exceeded",
-) -> None:
+) -> bool:
+    if not record_request_status(config, fields, "failed", reason):
+        return False
     redis_client.xadd(
         config.dlq_stream,
         {
@@ -156,6 +185,7 @@ def move_to_dlq(
         delivery_count,
         reason,
     )
+    return True
 
 
 def process_message(
@@ -187,7 +217,8 @@ def process_message(
             )
         else:
             raise ValueError(f"Unsupported feedback job type: {job_type!r}")
-        acknowledge_and_delete(redis_client, config, message_id)
+        if record_request_status(config, fields, "succeeded"):
+            acknowledge_and_delete(redis_client, config, message_id)
     except JobOwnershipError:
         logger.warning(
             "Rejected feedback job %s sessionId=%s userId=%s because userId did not own session",
@@ -199,12 +230,13 @@ def process_message(
     except PermanentJobError as error:
         logger.exception("Feedback job %s cannot succeed on a retry", message_id)
         delivery_count = get_delivery_count(redis_client, config, message_id, fields)
-        move_to_dlq(redis_client, config, message_id, fields, delivery_count, error.reason)
-        if config.worker_once:
+        moved = move_to_dlq(redis_client, config, message_id, fields, delivery_count, error.reason)
+        if moved and config.worker_once:
             raise
     except Exception:
         logger.exception("Failed to process feedback job %s", message_id)
-        if config.worker_once:
+        recorded = record_request_status(config, fields, "retrying")
+        if recorded and config.worker_once:
             raise
     finally:
         logger.debug("Feedback job %s finished in %.3fs", message_id, time.monotonic() - started_at)

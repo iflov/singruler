@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import type { INestApplication } from '@nestjs/common';
@@ -166,9 +167,7 @@ async function waitForStreamLength(
   throw new Error(`Timed out waiting for ${stream} length to become ${expectedLength}`);
 }
 
-function zeroVectorLiteral(dim = 1024): string {
-  return `[${Array.from({ length: dim }, () => '0').join(',')}]`;
-}
+const testEmbedding = Array.from({ length: 1024 }, (_, index) => (index === 0 ? 1 : 0));
 
 function runWorkerOnce(
   env: NodeJS.ProcessEnv = {},
@@ -988,6 +987,16 @@ describe('AppController (e2e)', () => {
       message: 'ok',
     });
 
+    const requestPath = `/v1/sessions/${sessionId}/feedback/request`;
+    await request(baseUrl)
+      .get(requestPath)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200, { code: 200, data: null, message: 'ok' });
+    await request(baseUrl)
+      .get(requestPath)
+      .set('Authorization', `Bearer ${other.accessToken}`)
+      .expect(404, { code: 404, data: null, message: 'Session not found' });
+
     await request(baseUrl)
       .get(`/v1/sessions/${sessionId}/feedback`)
       .set('Authorization', `Bearer ${other.accessToken}`)
@@ -1003,6 +1012,7 @@ describe('AppController (e2e)', () => {
       code: 202,
       data: {
         entryId: expect.any(String),
+        requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
         status: 'queued',
       },
       message: 'ok',
@@ -1012,9 +1022,25 @@ describe('AppController (e2e)', () => {
     const feedbackPayload = parseStreamFields(feedbackEntries[0][1]);
     expect(feedbackPayload).toMatchObject({
       force: 'true',
+      requestId: enqueueResponse.body.data.requestId,
       sessionId,
       type: 'feedback',
       userId: owner.userId,
+    });
+    const latestRequest = await request(baseUrl)
+      .get(requestPath)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+    expect(latestRequest.body).toEqual({
+      code: 200,
+      data: {
+        createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        failureReason: null,
+        id: enqueueResponse.body.data.requestId,
+        status: 'queued',
+        updatedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      },
+      message: 'ok',
     });
 
     await request(baseUrl)
@@ -1078,7 +1104,7 @@ describe('AppController (e2e)', () => {
         documentId,
         '호흡 압력을 낮게 유지하고 조용한 어택으로 시작하세요.',
         'c'.repeat(64),
-        zeroVectorLiteral(),
+        JSON.stringify(testEmbedding),
       ],
     );
     await dataSource.query(
@@ -1126,6 +1152,206 @@ describe('AppController (e2e)', () => {
       .get(`/v1/sessions/${otherSessionId}/feedback`)
       .set('Authorization', `Bearer ${owner.accessToken}`)
       .expect(404);
+
+    await dataSource.query(
+      "INSERT INTO weakness_flags (session_id, tag, severity) VALUES ($1, 'unstable_pitch', 'warning')",
+      [sessionId],
+    );
+    // Keep the two feedback jobs, but do not run the unrelated reindex.
+    await redis.xdel(feedbackStream, reindexEntries[1][0]);
+    const second = await request(baseUrl)
+      .post(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({ force: true })
+      .expect(202);
+    let modelAvailable = false;
+    const model = createServer((req, res) => {
+      res.writeHead(modelAvailable ? 200 : 404, { 'content-type': 'application/json' });
+      if (!modelAvailable) {
+        res.end(JSON.stringify({ error: 'model "test" not found, internal details' }));
+      } else if (req.url === '/api/embed') {
+        res.end(JSON.stringify({ embeddings: [testEmbedding] }));
+      } else {
+        const content = JSON.stringify({
+          body: '복구된 피드백입니다.',
+          cited_chunk_ids: [chunkId],
+        });
+        res.end(JSON.stringify({ message: { content } }));
+      }
+    });
+    const listen = (port: number) =>
+      new Promise<void>((resolve, reject) => {
+        model.once('error', reject);
+        model.listen(port, '127.0.0.1', () => {
+          model.off('error', reject);
+          resolve();
+        });
+      });
+    const close = () =>
+      new Promise<void>((resolve, reject) => {
+        model.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+    await listen(0);
+    const address = model.address();
+    const dlqStream = `${feedbackStream}:dlq`;
+    const feedbackGroup = 'srt23-e2e-rag';
+    const getRequest = () =>
+      request(baseUrl)
+        .get(requestPath)
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .expect(200);
+    try {
+      if (address === null || typeof address === 'string') {
+        throw new Error('Expected a TCP test server');
+      }
+      const runTestWorker = () =>
+        runWorkerOnce(
+          {
+            EMBEDDING_MODEL: 'bge-m3',
+            EMBEDDING_PROVIDER: 'ollama',
+            FEEDBACK_DLQ_STREAM: dlqStream,
+            FEEDBACK_GROUP: feedbackGroup,
+            GENERATION_PROVIDER: 'ollama',
+            OLLAMA_TIMEOUT_S: '2',
+            OLLAMA_URL: `http://127.0.0.1:${address.port}`,
+            WORKER_RAG_FAKE_PROVIDERS: 'false',
+            XAUTOCLAIM_MIN_IDLE_MS: '5000',
+          },
+          'rag',
+        );
+      expect((await runTestWorker()).code).toBe(1);
+      expect((await getRequest()).body.data).toMatchObject({
+        failureReason: null,
+        id: second.body.data.requestId,
+        status: 'queued',
+      });
+      expect((await runTestWorker()).code).toBe(1);
+      expect((await getRequest()).body.data).toEqual({
+        createdAt: expect.any(String),
+        failureReason: 'model_not_found',
+        id: second.body.data.requestId,
+        status: 'failed',
+        updatedAt: expect.any(String),
+      });
+      const deadLetters = await redis.xrange(dlqStream, '-', '+');
+      expect(deadLetters.map(([, fields]) => parseStreamFields(fields).deliveryCount)).toEqual([
+        '1',
+        '1',
+      ]);
+      await request(baseUrl)
+        .get(`/v1/sessions/${sessionId}/feedback`)
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .expect(200, groundedFeedback.body);
+
+      await close();
+      const third = await request(baseUrl)
+        .post(`/v1/sessions/${sessionId}/feedback`)
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .send({ force: true })
+        .expect(202);
+      expect((await runTestWorker()).code).toBe(1);
+      expect((await getRequest()).body.data).toMatchObject({
+        failureReason: null,
+        id: third.body.data.requestId,
+        status: 'retrying',
+      });
+      modelAvailable = true;
+      await listen(address.port);
+      // Age the pending entry without waiting or incrementing its delivery count.
+      await redis.xclaim(
+        feedbackStream,
+        feedbackGroup,
+        'test-idle',
+        0,
+        third.body.data.entryId,
+        'IDLE',
+        5000,
+        'JUSTID',
+      );
+      expect((await runTestWorker()).code).toBe(0);
+      expect((await getRequest()).body.data).toMatchObject({
+        failureReason: null,
+        id: third.body.data.requestId,
+        status: 'succeeded',
+      });
+      const recoveredFeedback = await request(baseUrl)
+        .get(`/v1/sessions/${sessionId}/feedback`)
+        .set('Authorization', `Bearer ${owner.accessToken}`)
+        .expect(200);
+      expect(recoveredFeedback.body.data.body).toContain('복구된 피드백입니다.');
+    } finally {
+      if (model.listening) {
+        await close();
+      }
+      await redis.del(dlqStream);
+    }
+  });
+
+  it('records a failed enqueue without exposing the Redis error or an older request', async () => {
+    const owner = await registerAndLogin('feedback-enqueue-error');
+    const sessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-1',
+      createdAt: new Date(),
+      userId: owner.userId,
+    });
+    const path = `/v1/sessions/${sessionId}/feedback`;
+    const auth = `Bearer ${owner.accessToken}`;
+    await redis.del(feedbackStream);
+    const first = await request(baseUrl).post(path).set('Authorization', auth).send({}).expect(202);
+
+    // A wrong-type test key makes the real XADD fail without stopping shared Redis.
+    await redis.set(feedbackStream, 'test wrong type');
+    try {
+      await request(baseUrl).post(path).set('Authorization', auth).send({}).expect(500, {
+        code: 500,
+        data: null,
+        message: 'Internal server error',
+      });
+    } finally {
+      await redis.del(feedbackStream);
+    }
+
+    const latest = await request(baseUrl)
+      .get(`${path}/request`)
+      .set('Authorization', auth)
+      .expect(200);
+    expect(latest.body.data).toMatchObject({ status: 'failed', failureReason: 'enqueue_failed' });
+    expect(latest.body.data.id).not.toBe(first.body.data.requestId);
+  });
+
+  it('reverts and reapplies the feedback request migration with its cascade and index', async () => {
+    await dataSource.undoLastMigration();
+    try {
+      expect(
+        await dataSource.query("SELECT to_regclass('feedback_requests') AS table_name"),
+      ).toEqual([{ table_name: null }]);
+    } finally {
+      await dataSource.runMigrations();
+    }
+    const owner = await registerAndLogin('feedback-migration');
+    const sessionId = await seedAnalyzedSession({
+      analyzerVersion: 'pyin-1',
+      createdAt: new Date(),
+      userId: owner.userId,
+    });
+    const requestId = randomUUID();
+    await dataSource.query(
+      "INSERT INTO feedback_requests (id, session_id, status) VALUES ($1, $2, 'queued')",
+      [requestId, sessionId],
+    );
+    expect(
+      await dataSource.query(
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'feedback_requests'",
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        { indexdef: expect.stringContaining('USING btree (session_id, created_at)') },
+      ]),
+    );
+    await dataSource.query('DELETE FROM sessions WHERE id = $1', [sessionId]);
+    expect(
+      await dataSource.query('SELECT id FROM feedback_requests WHERE id = $1', [requestId]),
+    ).toEqual([]);
   });
 
   it('rate limits signed upload URL creation through session Redis', async () => {
@@ -1419,6 +1645,11 @@ describe('AppController (e2e)', () => {
       output: expect.stringContaining(`Generated feedback for session ${sessionId}`),
     });
     expect(await redis.xlen(feedbackStream)).toBe(0);
+    const latestRequest = await request(baseUrl)
+      .get(`/v1/sessions/${sessionId}/feedback/request`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+    expect(latestRequest.body.data).toMatchObject({ status: 'succeeded', failureReason: null });
     const feedback = await request(baseUrl)
       .get(`/v1/sessions/${sessionId}/feedback`)
       .set('Authorization', `Bearer ${owner.accessToken}`)

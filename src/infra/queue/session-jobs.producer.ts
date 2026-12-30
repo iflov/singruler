@@ -12,6 +12,7 @@ export interface AnalysisJobPayload {
 
 export interface FeedbackJobPayload {
   force?: boolean;
+  requestId?: string;
   sessionId: string;
   userId: string;
 }
@@ -45,6 +46,7 @@ export class SessionJobsProducer {
   async enqueueFeedback(job: FeedbackJobPayload): Promise<string> {
     return this.redisService.xAdd(this.feedbackStreamName, {
       force: job.force === true ? 'true' : 'false',
+      ...(job.requestId === undefined ? {} : { requestId: job.requestId }),
       sessionId: job.sessionId,
       type: 'feedback',
       userId: job.userId,

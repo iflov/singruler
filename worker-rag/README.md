@@ -80,6 +80,12 @@ docker compose run --rm --no-deps worker-rag python -m worker_rag.dlq 1767000000
 - `max_retries_exceeded` — Ollama가 꺼졌거나 재색인이 덜 끝난 경우처럼 재시도 한도를 넘었다.
 
 다시 넣은 잡은 새 ID를 받고 재시도 횟수도 처음부터 센다. 같은 ID를 두 번 실행해도 잡은 한 번만 들어간다.
+피드백 작업의 `requestId`는 유지된다. 다시 넣은 작업이 성공하면 같은 요청이
+`succeeded`로 바뀐다.
+
+요청 ID가 있는 작업은 성공 상태를 DB에 적은 뒤 ACK하고, 실패 상태를 적은 뒤 DLQ로
+옮긴다. DB에 상태를 적을 수 없으면 다음 회수 때까지 pending에 남는다. 이전 형식의
+작업은 기존 방식으로 처리한다.
 
 - 넣기 전에 목록 출력을 남겨 둔다. 다시 실패하면 `originalMessageId`가 직전 ID로 바뀌어 처음 ID를 알 수 없다. 목록은 앞의 100건만 보여 준다.
 - `type=reindex`가 있으면 먼저 넣고 끝난 뒤 피드백을 넣는다.

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Iterable, Literal
+from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
@@ -42,6 +43,23 @@ class ChunkWrite:
 class PostgresRagStore:
     def __init__(self, config: WorkerConfig) -> None:
         self.config = config
+
+    def record_request_status(
+        self,
+        request_id: UUID,
+        session_id: UUID,
+        status: Literal["retrying", "succeeded", "failed"],
+        failure_reason: str | None,
+    ) -> None:
+        with psycopg.connect(self.config.pg_dsn) as conn:
+            conn.execute(
+                """
+                UPDATE feedback_requests
+                SET status = %s, failure_reason = %s, updated_at = now()
+                WHERE id = %s AND session_id = %s AND status <> 'succeeded'
+                """,
+                (status, failure_reason, request_id, session_id),
+            )
 
     def assert_session_owned(self, session_id: str, user_id: str) -> None:
         with psycopg.connect(self.config.pg_dsn) as conn:
