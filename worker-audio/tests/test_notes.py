@@ -85,9 +85,24 @@ def test_regular_vibrato_is_a_stable_held_note(rate_hz: float, extent_cents: flo
         np.zeros(3 * SAMPLE_RATE),
         wave(5.5, 50.0, 3.0),
         wave(5.5, 150.0, 3.0),
+        wave(5.0, 150.0, 3.0),
+        wave(4.0, 150.0, 3.0),
+        wave(3.0, 150.0, 3.0),
         melody([0, 0, 0], 2.0) + np.repeat([0.0, 30.0, -30.0], 2 * SAMPLE_RATE),
+        melody([0, 0, 0], 2.0) + wave(4.0, 150.0, 6.0),
+        np.linspace(0.0, -200.0, 3 * SAMPLE_RATE),
     ],
-    ids=["steady", "vibrato", "wide_vibrato", "repeated_with_drift"],
+    ids=[
+        "steady",
+        "vibrato",
+        "wide_vibrato",
+        "wide_vibrato_5hz",
+        "wide_vibrato_4hz",
+        "wide_vibrato_3hz",
+        "repeated_with_drift",
+        "repeated_with_wide_vibrato",
+        "sinking",
+    ],
 )
 def test_one_note_exercise_does_not_judge_the_range(cents: np.ndarray) -> None:
     assert "narrow_range" not in tags(sing(cents))
@@ -99,7 +114,10 @@ def test_one_note_exercise_does_not_judge_the_range(cents: np.ndarray) -> None:
     ids=["2_semitones", "3_semitones", "7_semitones"],
 )
 def test_melody_range_is_judged(semitones: list[int], narrow: bool) -> None:
-    assert ("narrow_range" in tags(sing(melody(semitones, 0.6)))) is narrow
+    cents = melody(semitones, 0.6)
+
+    assert ("narrow_range" in tags(sing(cents))) is narrow
+    assert ("narrow_range" in tags(sing(cents + wave(5.5, 50.0, 0.6 * len(semitones))))) is narrow
 
 
 @pytest.mark.parametrize("duration_s", [1.0, 3.0])

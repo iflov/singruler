@@ -172,9 +172,10 @@ function zeroVectorLiteral(dim = 1024): string {
 
 function runWorkerOnce(
   env: NodeJS.ProcessEnv = {},
+  name: 'audio' | 'rag' = 'audio',
 ): Promise<{ code: number | null; output: string }> {
-  const worker = spawn(resolvePythonBin(), ['-m', 'worker_audio'], {
-    cwd: join(process.cwd(), 'worker-audio'),
+  const worker = spawn(resolvePythonBin(), ['-m', `worker_${name}`], {
+    cwd: join(process.cwd(), `worker-${name}`),
     env: {
       ...process.env,
       ANALYSIS_DLQ_STREAM: analysisDlq,
@@ -182,7 +183,7 @@ function runWorkerOnce(
       ANALYSIS_STREAM: analysisStream,
       GCS_BUCKET: fakeGcsBucket,
       PG_DSN: 'postgresql://app:app@127.0.0.1:5432/app',
-      PYTHONPATH: join(process.cwd(), 'worker-audio'),
+      PYTHONPATH: join(process.cwd(), `worker-${name}`),
       REDIS_URL: 'redis://127.0.0.1:6379/0',
       STORAGE_ENDPOINT: fakeGcsEndpoint,
       STORAGE_PUBLIC_ENDPOINT: fakeGcsEndpoint,
@@ -204,7 +205,7 @@ function runWorkerOnce(
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       worker.kill('SIGTERM');
-      reject(new Error(`worker-audio timed out. Output:\n${output}`));
+      reject(new Error(`worker-${name} timed out. Output:\n${output}`));
     }, 75_000);
 
     worker.on('error', (error) => {
@@ -1391,6 +1392,41 @@ describe('AppController (e2e)', () => {
         tag: 'narrow_range',
       }),
     ]);
+
+    // The same recording goes on to feedback, through the real RAG worker with fake models.
+    const runRagWorkerOnce = () =>
+      runWorkerOnce(
+        {
+          FEEDBACK_STREAM: feedbackStream,
+          KB_DIR: join(process.cwd(), 'kb'),
+          WORKER_RAG_FAKE_PROVIDERS: 'true',
+        },
+        'rag',
+      );
+    await redis.del(feedbackStream);
+    await redis.xadd(feedbackStream, '*', 'type', 'reindex');
+    expect(await runRagWorkerOnce()).toMatchObject({
+      code: 0,
+      output: expect.stringContaining('Reindexed KB'),
+    });
+    await request(baseUrl)
+      .post(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .send({})
+      .expect(202);
+    expect(await runRagWorkerOnce()).toMatchObject({
+      code: 0,
+      output: expect.stringContaining(`Generated feedback for session ${sessionId}`),
+    });
+    expect(await redis.xlen(feedbackStream)).toBe(0);
+    const feedback = await request(baseUrl)
+      .get(`/v1/sessions/${sessionId}/feedback`)
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .expect(200);
+    expect(feedback.body.data).toMatchObject({ sessionId, status: 'grounded' });
+    expect(
+      feedback.body.data.citations.map((citation: { sourcePath: string }) => citation.sourcePath),
+    ).toContainEqual(expect.stringContaining('range-expansion.md'));
   });
 
   it.each([false, true])(

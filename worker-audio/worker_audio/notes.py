@@ -41,6 +41,9 @@ MIN_JUDGED_NOTE_S = 0.5
 # A held note may move this far in total, about a semitone each way.
 HELD_BAND_CENTS = 220.0
 
+# Shorter pieces are slides and tracking errors, not a sung pitch.
+MIN_PITCHED_NOTE_S = 0.15
+
 _NOTE_EDGE_FRAMES = 3
 
 
@@ -73,6 +76,15 @@ def pitch_stability_cents(notes: list[np.ndarray], hop_s: float) -> float | None
     order = np.argsort(wobble)
     middle = np.searchsorted(np.cumsum(lengths[order]), lengths.sum() / 2)
     return float(wobble[order][middle])
+
+
+def note_spread_st(notes: list[np.ndarray], hop_s: float) -> float | None:
+    """Distance between the lowest and highest note, in semitones. None without a note.
+
+    Each note counts by its middle pitch, which vibrato does not move.
+    """
+    middles = [np.median(note) for note in notes if len(note) * hop_s >= MIN_PITCHED_NOTE_S]
+    return float(np.ptp(middles)) / 100.0 if middles else None
 
 
 def longest_held_frames(notes: list[np.ndarray]) -> int:
