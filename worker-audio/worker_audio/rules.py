@@ -13,9 +13,10 @@ Severity = Literal["warning", "critical"]
 THRESHOLD_UNSTABLE_PITCH_WARNING = 50.0
 THRESHOLD_UNSTABLE_PITCH_CRITICAL = 150.0
 THRESHOLD_NARROW_RANGE_ST = 4.0
-# Both the range and the distance between notes must reach this. A held or repeated note is
-# an exercise, not a melody, so it says nothing about range. Slow wide vibrato alone spans
-# 2 semitones, like a small melody, but its notes stay within 0.6 on synthetic singing.
+# Both the range and the width of the smoothed pitch must reach this. A held or repeated note
+# is an exercise, not a melody, so it says nothing about range. Wide vibrato alone spans 2
+# semitones, like a small melody, but smoothing flattens it. A swing slower than about 2 Hz
+# still looks like a melody (ADR-004).
 MIN_MELODY_RANGE_ST = 1.5
 THRESHOLD_SHORT_SUSTAIN_WARNING = 1.0
 THRESHOLD_SHORT_SUSTAIN_CRITICAL = 0.5
@@ -75,8 +76,8 @@ def _append_unstable_pitch(flags: list[WeaknessFlag], metrics: AudioMetrics) -> 
 
 def _append_narrow_range(flags: list[WeaknessFlag], metrics: AudioMetrics) -> None:
     observed = dynamic_range_st(metrics.f0_min_hz, metrics.f0_max_hz)
-    spread = metrics.note_spread_st
-    if observed is None or spread is None or min(observed, spread) < MIN_MELODY_RANGE_ST:
+    width = metrics.melody_width_st
+    if observed is None or width is None or min(observed, width) < MIN_MELODY_RANGE_ST:
         return
 
     if observed < THRESHOLD_NARROW_RANGE_ST:

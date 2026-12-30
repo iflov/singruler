@@ -43,6 +43,8 @@ HELD_BAND_CENTS = 220.0
 
 # Shorter pieces are slides and tracking errors, not a sung pitch.
 MIN_PITCHED_NOTE_S = 0.15
+# Leaves out short scoops, falls and octave errors at either end of the pitch.
+MELODY_WIDTH_PERCENTILES = (10, 90)
 
 _NOTE_EDGE_FRAMES = 3
 
@@ -78,13 +80,17 @@ def pitch_stability_cents(notes: list[np.ndarray], hop_s: float) -> float | None
     return float(wobble[order][middle])
 
 
-def note_spread_st(notes: list[np.ndarray], hop_s: float) -> float | None:
-    """Distance between the lowest and highest note, in semitones. None without a note.
+def melody_width_st(notes: list[np.ndarray], hop_s: float) -> float | None:
+    """How far the smoothed pitch moves over the recording, in semitones. None without a note.
 
-    Each note counts by its middle pitch, which vibrato does not move.
+    The notes are joined, so the result does not depend on how a legato melody was split.
+    A single note counts without its straight trend: a held note that sinks is not a melody.
     """
-    middles = [np.median(note) for note in notes if len(note) * hop_s >= MIN_PITCHED_NOTE_S]
-    return float(np.ptp(middles)) / 100.0 if middles else None
+    pitched = [note for note in notes if len(note) * hop_s >= MIN_PITCHED_NOTE_S]
+    if not pitched:
+        return None
+    curve = _without_trend(pitched[0]) if len(pitched) == 1 else np.concatenate(pitched)
+    return float(np.ptp(np.percentile(curve, MELODY_WIDTH_PERCENTILES))) / 100.0
 
 
 def longest_held_frames(notes: list[np.ndarray]) -> int:
@@ -198,8 +204,12 @@ def _turning_points(values: np.ndarray, min_change: float) -> list[int]:
 
 
 def _wobble_cents(note: np.ndarray) -> float:
+    return float(np.std(_without_trend(note)))
+
+
+def _without_trend(note: np.ndarray) -> np.ndarray:
     frames = np.arange(len(note))
-    return float(np.std(note - np.polyval(np.polyfit(frames, note, 1), frames)))
+    return note - np.polyval(np.polyfit(frames, note, 1), frames)
 
 
 def _held_frames(note: np.ndarray) -> int:

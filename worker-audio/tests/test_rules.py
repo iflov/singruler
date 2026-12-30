@@ -21,7 +21,7 @@ def make_metrics(**overrides: object) -> AudioMetrics:
         "longest_sustain_s": 2.0,
         "voiced_frame_count": 120,
         "analyzer_version": ANALYZER_VERSION,
-        "note_spread_st": 12.0,
+        "melody_width_st": 12.0,
     }
     values.update(overrides)
     return AudioMetrics(**values)
@@ -84,11 +84,11 @@ def test_narrow_range_needs_a_melody(range_st: float, flagged: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("spread_st", "flagged"),
+    ("width_st", "flagged"),
     [(None, False), (0.0, False), (1.49, False), (1.5, True), (3.0, True)],
 )
-def test_narrow_range_needs_notes_apart(spread_st: float | None, flagged: bool) -> None:
-    flags = by_tag(apply_rules(make_metrics(f0_max_hz=262.0, note_spread_st=spread_st)))
+def test_narrow_range_needs_a_moving_pitch(width_st: float | None, flagged: bool) -> None:
+    flags = by_tag(apply_rules(make_metrics(f0_max_hz=262.0, melody_width_st=width_st)))
 
     assert ("narrow_range" in flags) is flagged
 

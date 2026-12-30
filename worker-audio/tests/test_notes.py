@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from worker_audio.notes import pitch_stability_cents, split_notes
+from worker_audio.notes import melody_width_st, pitch_stability_cents, split_notes
 from worker_audio.processor import AudioMetrics, analyze_audio_bytes
 from worker_audio.rules import apply_rules
 
@@ -91,6 +91,8 @@ def test_regular_vibrato_is_a_stable_held_note(rate_hz: float, extent_cents: flo
         melody([0, 0, 0], 2.0) + np.repeat([0.0, 30.0, -30.0], 2 * SAMPLE_RATE),
         melody([0, 0, 0], 2.0) + wave(4.0, 150.0, 6.0),
         np.linspace(0.0, -200.0, 3 * SAMPLE_RATE),
+        np.concatenate([np.linspace(-300.0, 0.0, 5600), np.zeros(42_400)]),
+        np.concatenate([np.zeros(42_400), np.linspace(0.0, -300.0, 5600)]),
     ],
     ids=[
         "steady",
@@ -102,6 +104,8 @@ def test_regular_vibrato_is_a_stable_held_note(rate_hz: float, extent_cents: flo
         "repeated_with_drift",
         "repeated_with_wide_vibrato",
         "sinking",
+        "scooped_start",
+        "falling_end",
     ],
 )
 def test_one_note_exercise_does_not_judge_the_range(cents: np.ndarray) -> None:
@@ -118,6 +122,32 @@ def test_melody_range_is_judged(semitones: list[int], narrow: bool) -> None:
 
     assert ("narrow_range" in tags(sing(cents))) is narrow
     assert ("narrow_range" in tags(sing(cents + wave(5.5, 50.0, 0.6 * len(semitones))))) is narrow
+
+
+@pytest.mark.parametrize("note_s", [0.6, 0.8, 1.0, 1.2])
+def test_small_legato_melody_with_vibrato_is_narrow(note_s: float) -> None:
+    cents = melody([0, 1, 2, 1, 0], note_s)
+
+    assert "narrow_range" in tags(sing(cents + wave(5.5, 100.0, note_s * 5)))
+
+
+@pytest.mark.parametrize("semitones", [[0, 1, 2, 1] * 4, [0, 2, 3, 2] * 4], ids=["2st", "3st"])
+def test_small_fast_melody_is_narrow(semitones: list[int]) -> None:
+    assert "narrow_range" in tags(sing(melody(semitones, 0.2, slide_s=0.05)))
+
+
+def test_melody_width_joins_the_notes_and_levels_a_single_one() -> None:
+    low, high = np.zeros(50), np.full(50, 300.0)
+    sinking = np.linspace(0.0, -300.0, 100)
+
+    assert melody_width_st([low, high], 0.016) == pytest.approx(3.0)
+    assert melody_width_st([np.concatenate([low, high, low])], 0.016) == pytest.approx(3.0)
+    assert melody_width_st([sinking], 0.016) == pytest.approx(0.0)
+    # Too short to be a sung pitch: 9 frames are 0.144 s, 10 frames are 0.16 s.
+    assert melody_width_st([low, np.full(9, 300.0)], 0.016) == pytest.approx(0.0)
+    assert melody_width_st([low, np.full(10, 300.0)], 0.016) == pytest.approx(3.0)
+    assert melody_width_st([np.zeros(9)], 0.016) is None
+    assert melody_width_st([], 0.016) is None
 
 
 @pytest.mark.parametrize("duration_s", [1.0, 3.0])

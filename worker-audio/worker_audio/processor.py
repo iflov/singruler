@@ -9,7 +9,7 @@ import soundfile as sf
 from .config import ANALYZER_VERSION, MAX_AUDIO_DURATION_S, MIN_VOICED_FRAMES, WorkerConfig
 from .decoder import decode_audio_bytes
 from .errors import AudioInputError
-from .notes import longest_held_frames, note_spread_st, pitch_stability_cents, split_notes
+from .notes import longest_held_frames, melody_width_st, pitch_stability_cents, split_notes
 from .pitch import PitchExtractor, PyinPitchExtractor
 from .storage import download_object
 
@@ -34,7 +34,7 @@ class AudioMetrics:
     voiced_frame_count: int
     analyzer_version: str
     # Only the rules use this. It is not stored.
-    note_spread_st: float | None = None
+    melody_width_st: float | None = None
 
 
 def analyze(config: WorkerConfig, object_key: str) -> AudioMetrics:
@@ -95,7 +95,7 @@ def analyze_audio_bytes(
         longest_sustain_s=pitch_metrics.longest_sustain_s,
         voiced_frame_count=pitch_metrics.voiced_frame_count,
         analyzer_version=ANALYZER_VERSION,
-        note_spread_st=pitch_metrics.note_spread_st,
+        melody_width_st=pitch_metrics.melody_width_st,
     )
 
 
@@ -133,7 +133,7 @@ class PitchMetricSummary:
     f0_max_hz: float | None
     longest_sustain_s: float | None
     voiced_frame_count: int
-    note_spread_st: float | None
+    melody_width_st: float | None
 
 
 def _summarize_pitch_metrics(
@@ -155,7 +155,7 @@ def _summarize_pitch_metrics(
         f0_max_hz=f0_max_hz,
         longest_sustain_s=_longest_sustain_s(notes, hop_s, max_duration_s=max_duration_s),
         voiced_frame_count=voiced_frame_count,
-        note_spread_st=note_spread_st(notes, hop_s),
+        melody_width_st=melody_width_st(notes, hop_s),
     )
 
 
