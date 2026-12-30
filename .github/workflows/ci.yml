@@ -153,9 +153,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build -t singruler-api:ci .
       - run: docker build -t singruler-worker-audio:ci worker-audio
-      # The workers job has no FFmpeg, so the decoder tests skip there. Run them in
-      # the built image to cover the minimal FFmpeg that production uses.
+      # The workers job has no FFmpeg, so the decoder tests and the undecodable upload
+      # cases skip there. Run them in the built image to cover the minimal FFmpeg that
+      # production uses.
       - run: >-
           docker run --rm -v "$PWD/worker-audio/tests:/app/tests:ro" singruler-worker-audio:ci
-          sh -ec 'command -v ffmpeg; python -m pytest tests/test_decoder.py -q -rs -p no:cacheprovider'
+          sh -ec 'command -v ffmpeg; python -m pytest tests/test_decoder.py
+          tests/test_reclaim.py::test_permanent_input_error_finishes_on_first_delivery
+          -q -rs -p no:cacheprovider'
       - run: docker build -f worker-rag/Dockerfile -t singruler-worker-rag:ci .
